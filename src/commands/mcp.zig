@@ -10,6 +10,7 @@ const folder_module = @import("mcp/folder.zig");
 const sign_in_module = @import("mcp/sign_in.zig");
 const texts = @import("mcp/texts.zig");
 const plugin_build = @import("plugin_build.zig");
+const plugin_module = @import("plugin_module.zig");
 
 const credentials = core.credentials;
 const remote = core.remote;
@@ -60,6 +61,8 @@ const instructions = mcp.instructions ++
     \\Plugins are built on this computer: `run` with ["plugin", "build", "--name", "<name>"]
     \\builds plugins/<name> in the open folder and installs it on the site (put "--env" and a
     \\branch's name first to install it there); ["plugin", "build", "--help"] says more.
+    \\["plugin", "module", "--name", "<name>", "--out", "<file>"] writes a plugin's module from the
+    \\site into the open folder, for a build to take with "--with".
 ;
 
 const link_tool = "{\"name\":\"link\",\"description\":\"Link the open folder to a " ++
@@ -500,7 +503,7 @@ fn built_here(arena: std.mem.Allocator, params: Value) !?Built {
         asked.words = asked.words[2..];
     }
 
-    if (!plugin_build.handles(asked.words)) {
+    if (!plugin_build.handles(asked.words) and !plugin_module.handles(asked.words)) {
         return null;
     }
 
@@ -510,7 +513,7 @@ fn built_here(arena: std.mem.Allocator, params: Value) !?Built {
 /// Output kept from a build run here: a compiler's errors fit many times over.
 const build_output_bytes_max: u32 = 1 << 20;
 
-/// `plugin build` or `plugin sdk` run by this very program in the folder the tool works in:
+/// `plugin build`, `plugin sdk` or `plugin module --out` run by this very program in the folder the tool works in:
 /// for a site elsewhere with `--site` (and `--env`), signed in as this tool's device; for the
 /// site the folder is, by its own Publr. Its output, and its errors, are the answer.
 fn build_here(local: *Local, init: std.process.Init, id: Value, asked: Built) !void {

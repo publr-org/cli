@@ -48,6 +48,10 @@ compiler's arguments), compiles, then has that Publr check the module (`plugin c
 --file`) and install it. For a site elsewhere (`--site`) that Publr is a copy of the release
 the site runs, and the module goes up in pieces.
 
+`publr plugin module --name <n> --out <file>` writes a plugin the site has installed to a
+file, for a build to take with `--with`: the command asks the site's `plugin module` for
+every piece, decodes them and checks the size. Without `--out` it is Publr's, handed on.
+
 Releases: Actions → Release (`.github/workflows/release.yml`) publishes the four binaries,
 `install.sh` and `SHA256SUMS`, then rewrites the Homebrew formula
 (`packaging/homebrew/publr.rb`) in `publr-org/homebrew-tap`.

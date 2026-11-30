@@ -12,6 +12,7 @@ const setup_command = @import("commands/setup.zig");
 const skill_command = @import("commands/skill.zig");
 const upgrade_command = @import("commands/upgrade.zig");
 const plugin_build_command = @import("commands/plugin_build.zig");
+const plugin_module_command = @import("commands/plugin_module.zig");
 const pack_command = @import("commands/pack.zig");
 const clone_command = @import("commands/clone.zig");
 const pull_command = @import("commands/pull.zig");
@@ -95,6 +96,8 @@ const usage =
     \\                             --agent claude|codex|cursor|pi, --dir <path>
     \\  publr plugin build --name <n>  a sandboxed plugin built, checked and installed in the
     \\                             site here or at --site (--dir, --with <x.wasm>, --out <file>)
+    \\  publr plugin module --name <n> --out <file>  an installed plugin's module, from the
+    \\                             site here or at --site, every piece asked and written
     \\  publr plugin sdk --out <folder>  the SDK plugins build against, as the site here (or at
     \\                             --site) runs it
     \\  publr zig <args>           the compiler it carries (wasm32 only)
@@ -181,6 +184,13 @@ fn run(init: std.process.Init) !u8 {
         const address = try elsewhere(init, &config, globals);
 
         return plugin_build_command.run_command(init, &config, address, globals.env, words);
+    }
+
+    // `plugin module --out` is the command's: it asks for every piece and writes the file.
+    if (plugin_module_command.handles(words)) {
+        const address = try elsewhere(init, &config, globals);
+
+        return plugin_module_command.run(init, &config, address, globals.env, words);
     }
 
     const chosen = own(words) orelse {
@@ -1051,6 +1061,7 @@ test {
     std.testing.refAllDecls(setup_command);
     std.testing.refAllDecls(skill_command);
     std.testing.refAllDecls(plugin_build_command);
+    std.testing.refAllDecls(plugin_module_command);
     std.testing.refAllDecls(pack_command);
     std.testing.refAllDecls(clone_command);
     std.testing.refAllDecls(pull_command);

@@ -18,7 +18,7 @@ const versions = core.versions;
 
 /// Raw bytes per piece: base64 of it stays well under `/api/cli`'s 1 MiB body.
 const piece_bytes_max: u32 = 384 << 10;
-const module_bytes_max: u32 = 16 << 20;
+pub const module_bytes_max: u32 = 16 << 20;
 const answer_bytes_max: u32 = 16 << 20;
 const interfaces_page: u32 = 200;
 const interfaces_pages_max: u32 = 3;
@@ -436,7 +436,7 @@ fn publr_output(
 
 /// A Publr command in `folder`: its stderr passed through as it comes, its stdout into
 /// `into` (or passed through when null); its exit code.
-fn publr_run(
+pub fn publr_run(
     init: std.process.Init,
     publr: []const u8,
     folder: []const u8,
