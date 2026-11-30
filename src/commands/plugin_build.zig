@@ -6,7 +6,8 @@
 //! examples run), then `plugin add` and `plugin enable` for a new plugin or `plugin update`
 //! for its next version. For a local site that Publr is the site's own; for a site elsewhere
 //! (`--site`, `PUBLR_SITE`, `.publr/site`) it is a copy of the release that site runs, and
-//! the module goes up in pieces. Every other `plugin` command is Publr's, handed on.
+//! the module goes up in pieces. `plugin sdk` is run by that same Publr, so it works for a
+//! site elsewhere too. Every other `plugin` command is Publr's, handed on.
 
 const std = @import("std");
 const core = @import("../core.zig");
@@ -32,19 +33,137 @@ pub const Request = struct {
 };
 
 /// `plugin build` without `--files` (the operation that takes the sources in the command,
-/// Publr's) and `--help`.
+/// Publr's) and `plugin sdk`, their `--help` included.
 pub fn handles(words: []const []const u8) bool {
-    if (words.len < 2 or !std.mem.eql(u8, words[0], "plugin") or !std.mem.eql(u8, words[1], "build")) {
+    if (words.len < 2 or !std.mem.eql(u8, words[0], "plugin")) {
+        return false;
+    }
+
+    if (std.mem.eql(u8, words[1], "sdk")) {
+        return true;
+    }
+
+    if (!std.mem.eql(u8, words[1], "build")) {
         return false;
     }
 
     for (words[2..]) |word| {
-        if (std.mem.eql(u8, word, "--files") or std.mem.eql(u8, word, "--help")) {
+        if (std.mem.eql(u8, word, "--files")) {
             return false;
         }
     }
 
     return true;
+}
+
+/// `plugin build` or `plugin sdk` (the words `handles` took), or its help.
+pub fn run_command(
+    init: std.process.Init,
+    config: *const Config,
+    address: ?[]const u8,
+    env: ?[]const u8,
+    words: []const []const u8,
+) !u8 {
+    std.debug.assert(handles(words));
+
+    const sdk = std.mem.eql(u8, words[1], "sdk");
+
+    if (asks_help(words[2..])) {
+        var buffer: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+
+        try stdout.interface.writeAll(if (sdk) sdk_help else build_help);
+        try stdout.interface.flush();
+        return 0;
+    }
+
+    if (sdk) {
+        return write_sdk(init, config, address, env, words[2..]);
+    }
+
+    return run(init, config, address, env, words[2..]);
+}
+
+fn asks_help(args: []const []const u8) bool {
+    for (args) |word| {
+        if (std.mem.eql(u8, word, "--help") or std.mem.eql(u8, word, "-h")) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+const build_help =
+    \\usage: publr plugin build --name <name> [--dir <folder>] [--with <x.wasm>]... [--out <file>]
+    \\
+    \\A sandboxed plugin's source built by the compiler this command carries, against the SDK
+    \\of the Publr the site runs, then checked and installed there: added and enabled when it
+    \\is new, applied as its next version when it was there. In a site's folder that is the
+    \\site; `publr --site <address> [--env <branch>] plugin build ...` builds for a site
+    \\elsewhere, against a copy of the release it runs, and sends the module up.
+    \\
+    \\  --name <name>    the plugin; its source is plugins/<name> in the site's folder
+    \\  --dir <folder>   the source somewhere else
+    \\  --with <x.wasm>  a plugin it builds against that the site does not have (repeat it)
+    \\  --out <file>     only build, into that file: nothing is installed
+    \\
+    \\With --files, `plugin build` is the site's own operation: `publr plugin build --files
+    \\<json> --help`.
+    \\
+;
+
+const sdk_help =
+    \\usage: publr plugin sdk --out <folder>
+    \\
+    \\The SDK sandboxed plugins are built against, as the Publr the site runs carries it,
+    \\written into a new or empty folder. In a site's folder that is the site's Publr; with
+    \\`--site <address> [--env <branch>]`, the release that site runs; elsewhere, the one
+    \\every site runs (`publr config publr`), else the newest release kept here.
+    \\
+;
+
+/// `plugin sdk --out <folder>`: Publr's own command, run by the Publr a build would use.
+fn write_sdk(
+    init: std.process.Init,
+    config: *const Config,
+    address: ?[]const u8,
+    env: ?[]const u8,
+    args: []const []const u8,
+) !u8 {
+    const arena = config.arena;
+
+    if (args.len != 2 or !std.mem.eql(u8, args[0], "--out")) {
+        std.debug.print(sdk_help, .{});
+        return 2;
+    }
+
+    const here = try std.process.currentPathAlloc(init.io, arena);
+    const around = try core.sites.around(init.io, arena, here);
+    const publr = try publr_for(init, config, address, env, around);
+    const folder = try core.sites.absolute(config, args[1]);
+
+    return publr_run(init, publr, around orelse here, &.{ "plugin", "sdk", "--out", folder }, null);
+}
+
+/// The Publr a build uses: a copy of the release the site elsewhere runs, the one the site
+/// around this folder runs, or the one every site runs (else the newest kept).
+fn publr_for(
+    init: std.process.Init,
+    config: *const Config,
+    address: ?[]const u8,
+    env: ?[]const u8,
+    around: ?[]const u8,
+) ![]const u8 {
+    if (address) |site| {
+        return release_of(init, config, site, env);
+    }
+
+    if (around) |folder| {
+        return versions.binary_for(config, try core.sites.load(config, folder, folder));
+    }
+
+    return versions.chosen_for_all(config) orelse try versions.kept(config, try newest_kept(config));
 }
 
 pub fn parse(arena: std.mem.Allocator, args: []const []const u8) ?Request {
@@ -121,12 +240,7 @@ pub fn run(
         try std.fs.path.join(arena, &.{ folder, "data", "builds", request.name })
     else
         try std.fs.path.join(arena, &.{ here, ".publr", "builds", request.name });
-    const publr = if (address) |site|
-        try release_of(init, config, site, env)
-    else if (around) |folder|
-        try versions.binary_for(config, try core.sites.load(config, folder, folder))
-    else
-        versions.chosen_for_all(config) orelse try versions.kept(config, try newest_kept(config));
+    const publr = try publr_for(init, config, address, env, around);
     const runs_in = if (address == null and around != null)
         around.?
     else
@@ -462,6 +576,16 @@ test "plugin build is the command's; with --files it is Publr's operation" {
     try std.testing.expect(!handles(&.{ "plugin", "build", "--name", "greeter", "--files", "[]" }));
     try std.testing.expect(!handles(&.{ "plugin", "list" }));
     try std.testing.expect(!handles(&.{"plugin"}));
+}
+
+test "plugin build and plugin sdk answer their own help" {
+    try std.testing.expect(handles(&.{ "plugin", "build", "--help" }));
+    try std.testing.expect(handles(&.{ "plugin", "sdk", "--help" }));
+    try std.testing.expect(handles(&.{ "plugin", "sdk", "--out", "sdk" }));
+    try std.testing.expect(asks_help(&.{ "--name", "greeter", "-h" }));
+    try std.testing.expect(!asks_help(&.{ "--name", "greeter" }));
+    // With --files the help is the operation's, Publr's.
+    try std.testing.expect(!handles(&.{ "plugin", "build", "--files", "[]", "--help" }));
 }
 
 test "plugin build's words" {

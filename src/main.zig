@@ -90,6 +90,8 @@ const usage =
     \\                             --agent claude|codex|cursor|pi, --dir <path>
     \\  publr plugin build --name <n>  a sandboxed plugin built, checked and installed in the
     \\                             site here or at --site (--dir, --with <x.wasm>, --out <file>)
+    \\  publr plugin sdk --out <folder>  the SDK plugins build against, as the site here (or at
+    \\                             --site) runs it
     \\  publr zig <args>           the compiler it carries (wasm32 only)
     \\
     \\Inside a site's folder every other command goes to the Publr it runs:
@@ -173,7 +175,7 @@ fn run(init: std.process.Init) !u8 {
     if (plugin_build_command.handles(words)) {
         const address = try elsewhere(init, &config, globals);
 
-        return plugin_build_command.run(init, &config, address, globals.env, words[2..]);
+        return plugin_build_command.run_command(init, &config, address, globals.env, words);
     }
 
     const chosen = own(words) orelse {
