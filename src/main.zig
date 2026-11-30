@@ -38,6 +38,8 @@ const usage =
     \\                             --publr <version>: that release, not the newest
     \\                             --admin <email> [--admin-name <name>]: its first admin
     \\                             --language <code>: its language (pl), not the default
+    \\                             --time-zone <name>: its time zone (Europe/Warsaw), not
+    \\                             the default (else this computer's)
     \\  publr init [<path>]        that folder made a site, or set up and listed (.: here)
     \\  publr ls [--json]          every site in every listed folder
     \\  publr start <name>...      start sites in the background
@@ -67,6 +69,9 @@ const usage =
     \\    config language <code>|--unset
     \\                               every new site's language (pl), its admin speaking it
     \\                               from the start, its language pack installed
+    \\    config time-zone <name>|--unset
+    \\                               every new site's time zone (Europe/Warsaw); not set:
+    \\                               this computer's
     \\  publr versions             the Publr releases kept, and which site runs which
     \\    versions use <version> <name>...|--all
     \\
@@ -529,6 +534,13 @@ fn new(
             if (!core.project.valid_language(options.language)) {
                 return error.Usage;
             }
+        } else if (std.mem.eql(u8, word, "--time-zone") and index + 1 < rest.len) {
+            index += 1;
+            options.time_zone = rest[index];
+
+            if (!core.project.valid_time_zone(options.time_zone)) {
+                return error.Usage;
+            }
         } else if (name == null and word.len > 0 and word[0] != '-') {
             name = word;
         } else {
@@ -555,8 +567,16 @@ fn new(
 
     try out.print("created {s} in {s}\n", .{ site.name, site.folder });
     try print_links(config, out, site);
+
+    const publr = try versions.binary_for(config, site);
+    const zone = core.project.time_zone_of(config, publr, site.folder);
+
+    if (zone.len > 0) {
+        try out.print("  zone   {s}\n", .{zone});
+    }
+
     try out.flush();
-    try browse(init, try core.sign_on.entry(config, &site, try versions.binary_for(config, site), "/admin"));
+    try browse(init, try core.sign_on.entry(config, &site, publr, "/admin"));
 }
 
 fn init_folder(
@@ -881,6 +901,15 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
         try out.print("publr           {s}\n", .{if (config.publr.len > 0) config.publr else "each site's pinned release"});
         try out.print("admin           {s}\n", .{if (config.admin.len > 0) config.admin else "not set: the Cloud account signed in, else the setup page"});
         try out.print("language        {s}\n", .{if (config.language.len > 0) config.language else "English"});
+
+        if (config.time_zone.len > 0) {
+            try out.print("time zone       {s}\n", .{config.time_zone});
+        } else {
+            const computer = try core.project.computer_time_zone(config.io, config.arena, config.environ);
+
+            try out.print("time zone       this computer's ({s})\n", .{computer});
+        }
+
         try out.print("config          {s}\n", .{try config.path(&.{core.config.file_name})});
         return;
     }
@@ -939,6 +968,14 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
         }
 
         config.language = if (unset) "" else rest[1];
+    } else if (std.mem.eql(u8, rest[0], "time-zone") and rest.len == 2) {
+        const unset = std.mem.eql(u8, rest[1], "--unset");
+
+        if (!unset and !core.project.valid_time_zone(rest[1])) {
+            return error.Usage;
+        }
+
+        config.time_zone = if (unset) "" else rest[1];
     } else if (std.mem.eql(u8, rest[0], "folders") and rest.len == 3) {
         const folder = try core.sites.absolute(config, rest[2]);
 

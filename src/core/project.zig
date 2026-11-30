@@ -27,7 +27,88 @@ pub const Options = struct {
     /// The site's language (`pl`), ahead of the config's (`config language`); empty leaves it
     /// to the config, else English.
     language: []const u8 = "",
+    /// The site's time zone (`Europe/Warsaw`), ahead of the config's (`config time-zone`);
+    /// empty leaves it to the config, else this computer's.
+    time_zone: []const u8 = "",
 };
+
+pub const time_zone_len_max: u32 = 64;
+
+/// A zone's name as the time zone database spells it (`Europe/Warsaw`, `UTC`): letters,
+/// digits, `_`, `+`, `-` and `/` between parts. Publr itself says whether it knows the zone.
+pub fn valid_time_zone(name: []const u8) bool {
+    if (name.len == 0 or name.len > time_zone_len_max) {
+        return false;
+    }
+
+    if (name[0] == '/' or name[name.len - 1] == '/' or std.mem.indexOf(u8, name, "..") != null) {
+        return false;
+    }
+
+    for (name) |char| {
+        const allowed = std.ascii.isAlphanumeric(char) or
+            char == '_' or char == '+' or char == '-' or char == '/';
+
+        if (!allowed) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/// This computer's time zone: `TZ` when it names one, else what `/etc/localtime` links to
+/// (macOS and Linux), else `UTC`.
+pub fn computer_time_zone(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+) ![]const u8 {
+    if (environ.get("TZ")) |given| {
+        if (zone_in(std.mem.trimStart(u8, given, ":"))) |name| {
+            return name;
+        }
+    }
+
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const length = std.Io.Dir.readLinkAbsolute(io, "/etc/localtime", &buffer) catch return "UTC";
+
+    if (zone_in(buffer[0..length])) |name| {
+        return arena.dupe(u8, name);
+    }
+
+    return "UTC";
+}
+
+/// The zone a `TZ` value or a link into the zone files names: `Europe/Warsaw` from itself,
+/// from `/usr/share/zoneinfo/Europe/Warsaw` or `/var/db/timezone/zoneinfo/Europe/Warsaw`.
+fn zone_in(text: []const u8) ?[]const u8 {
+    const marker = "zoneinfo/";
+    const name = if (std.mem.lastIndexOf(u8, text, marker)) |at|
+        text[at + marker.len ..]
+    else
+        text;
+
+    // `posixrules` and `localtime` are files of the database, not zones.
+    if (std.mem.eql(u8, name, "posixrules") or std.mem.eql(u8, name, "localtime")) {
+        return null;
+    }
+
+    return if (valid_time_zone(name)) name else null;
+}
+
+/// The zone a new site gets: the one given, else the config's, else this computer's.
+pub fn time_zone_for(config: *const Config, given: []const u8) ![]const u8 {
+    if (given.len > 0) {
+        return given;
+    }
+
+    if (config.time_zone.len > 0) {
+        return config.time_zone;
+    }
+
+    return computer_time_zone(config.io, config.arena, config.environ);
+}
 
 /// A language's code as Publr's packs name it: two to three lowercase letters (`pl`), each
 /// pack the plugin `language_<code>`.
@@ -128,6 +209,8 @@ fn make(
     const publr = try versions.binary_for(config, site);
 
     site.local.created_ms = server.now_ms(config.io);
+    try set_time_zone(config, &site, publr, options);
+
     const given = if (options.language.len > 0) options.language else config.language;
     // English is built in: nothing to install or choose.
     const language = if (std.mem.eql(u8, given, "en")) "" else given;
@@ -140,6 +223,59 @@ fn make(
     try set_up(config, &site, publr, self_path);
 
     return site;
+}
+
+/// The site's time zone, before its server first starts, so its jobs run on that clock from
+/// the start. A zone the person chose (`--time-zone`, `config time-zone`) that Publr refuses
+/// stops here; this computer's, when refused, leaves the site on UTC.
+fn set_time_zone(config: *const Config, site: *Site, publr: []const u8, options: Options) !void {
+    std.debug.assert(publr.len > 0);
+
+    const zone = try time_zone_for(config, options.time_zone);
+    const chosen = options.time_zone.len > 0 or config.time_zone.len > 0;
+
+    // Every site starts on UTC.
+    if (std.mem.eql(u8, zone, "UTC")) {
+        return;
+    }
+
+    const words = [_][]const u8{ "--as-admin", "project", "set_time_zone", "--time_zone", zone };
+
+    if (run(config, publr, site.folder, &words)) |_| {} else |err| {
+        if (chosen) {
+            return err;
+        }
+
+        std.debug.print("publr: this computer's time zone, {s}, was not taken; {s} stays on UTC\n", .{
+            zone,
+            site.name,
+        });
+    }
+}
+
+/// The zone the site at `folder` runs on, as its Publr says; empty when it cannot say (a
+/// release older than time zones).
+pub fn time_zone_of(config: *const Config, publr: []const u8, folder: []const u8) []const u8 {
+    const result = std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "--as-admin", "project", "time_zone" },
+        .cwd = .{
+            .path = folder,
+        },
+    }) catch return "";
+
+    if (!versions.succeeded(result.term)) {
+        return "";
+    }
+
+    const text = result.stdout;
+    const Zone = struct {
+        name: []const u8,
+    };
+    const zone = std.json.parseFromSliceLeaky(Zone, config.arena, text, .{
+        .ignore_unknown_fields = true,
+    }) catch return "";
+
+    return zone.name;
 }
 
 /// The site's first admin, chosen for it or by the config, made before it first starts, with a
@@ -314,4 +450,23 @@ pub fn run(
     }
 
     return result.stdout;
+}
+
+test "time zones by their names" {
+    try std.testing.expect(valid_time_zone("Europe/Warsaw"));
+    try std.testing.expect(valid_time_zone("America/Argentina/Buenos_Aires"));
+    try std.testing.expect(valid_time_zone("Etc/GMT+5"));
+    try std.testing.expect(valid_time_zone("UTC"));
+    try std.testing.expect(!valid_time_zone(""));
+    try std.testing.expect(!valid_time_zone("/etc/localtime"));
+    try std.testing.expect(!valid_time_zone("Europe/../Warsaw"));
+    try std.testing.expect(!valid_time_zone("Europe Warsaw"));
+}
+
+test "the computer's zone from TZ or the localtime link" {
+    try std.testing.expectEqualStrings("Europe/Warsaw", zone_in("/var/db/timezone/zoneinfo/Europe/Warsaw").?);
+    try std.testing.expectEqualStrings("Europe/Warsaw", zone_in("/usr/share/zoneinfo/Europe/Warsaw").?);
+    try std.testing.expectEqualStrings("Asia/Tokyo", zone_in("Asia/Tokyo").?);
+    try std.testing.expect(zone_in("/usr/share/zoneinfo/posixrules") == null);
+    try std.testing.expect(zone_in("/etc/localtime") == null);
 }

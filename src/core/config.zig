@@ -32,6 +32,9 @@ pub const Config = struct {
     /// The default language (`config language`, `pl`): every new site's, its admin speaking it
     /// from the start; empty keeps English.
     language: []const u8 = "",
+    /// The default time zone (`config time-zone`, `Europe/Warsaw`): every new site's; empty
+    /// takes this computer's.
+    time_zone: []const u8 = "",
     /// `--publr`: the Publr for this call alone, ahead of `publr`; never saved.
     call_publr: []const u8 = "",
 
@@ -73,6 +76,7 @@ pub const Config = struct {
             admin: []const u8 = "",
             admin_name: []const u8 = "",
             language: []const u8 = "",
+            time_zone: []const u8 = "",
         };
         var diagnostics: std.zon.parse.Diagnostics = undefined;
         const file = std.zon.parse.fromSlice(File, .{
@@ -95,6 +99,7 @@ pub const Config = struct {
         config.admin = file.admin;
         config.admin_name = file.admin_name;
         config.language = file.language;
+        config.time_zone = file.time_zone;
 
         return config;
     }
@@ -119,6 +124,7 @@ pub const Config = struct {
         try writer.print("    .admin = \"{f}\",\n", .{std.zig.fmtString(config.admin)});
         try writer.print("    .admin_name = \"{f}\",\n", .{std.zig.fmtString(config.admin_name)});
         try writer.print("    .language = \"{f}\",\n", .{std.zig.fmtString(config.language)});
+        try writer.print("    .time_zone = \"{f}\",\n", .{std.zig.fmtString(config.time_zone)});
         try writer.writeAll("}\n");
 
         try std.Io.Dir.cwd().writeFile(config.io, .{
