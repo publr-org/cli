@@ -20,7 +20,8 @@ const local_bytes_max: u32 = 64 << 10;
 
 /// What this computer keeps of a site.
 pub const Local = struct {
-    /// Its own port, never changed once given; 0 until it first starts.
+    /// Its own port, never changed once given unless something else holds it as the
+    /// site starts; 0 until it first starts.
     port: u16 = 0,
     /// The admin a signed link signs in as; asked of the site's Publr, empty until it has one.
     email: []const u8 = "",
@@ -136,20 +137,25 @@ pub const Sites = struct {
         return match orelse error.NoSuchSite;
     }
 
-    /// The first port no site holds and nothing answers on.
-    pub fn free_port(sites: *const Sites, listening: *const fn (std.Io, u16) bool) !u16 {
+    /// The first port no site holds, none of `reserved` is, and `free` says is free. Chosen
+    /// through `ports.choose`, which reserves it across processes.
+    pub fn free_port(
+        sites: *const Sites,
+        reserved: []const u16,
+        free: *const fn (std.Io, u16) bool,
+    ) !u16 {
         std.debug.assert(first_port < last_port);
 
         var port = first_port;
 
         while (port <= last_port) : (port += 1) {
-            var taken = listening(sites.config.io, port);
+            var taken = std.mem.indexOfScalar(u16, reserved, port) != null;
 
             for (sites.all) |site| {
                 taken = taken or site.local.port == port;
             }
 
-            if (!taken) {
+            if (!taken and free(sites.config.io, port)) {
                 return port;
             }
         }

@@ -227,3 +227,26 @@ pub fn root_of(arena: std.mem.Allocator, environ: *const std.process.Environ.Map
             std.fs.path.join(arena, &.{ home, ".config", "publr" }),
     };
 }
+
+/// The command's cache: `$PUBLR_CACHE_DIR`, else the system's cache folder
+/// (`~/Library/Caches/Publr` on macOS, `$XDG_CACHE_HOME/publr` or `~/.cache/publr`
+/// elsewhere). Every config on this computer shares it.
+pub fn cache_of(arena: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
+    if (environ.get("PUBLR_CACHE_DIR")) |given| {
+        if (given.len > 0) {
+            return given;
+        }
+    }
+
+    const home = environ.get("HOME") orelse return error.NoHome;
+
+    std.debug.assert(home.len > 0);
+
+    return switch (builtin.os.tag) {
+        .macos => std.fs.path.join(arena, &.{ home, "Library", "Caches", "Publr" }),
+        else => if (environ.get("XDG_CACHE_HOME")) |xdg|
+            std.fs.path.join(arena, &.{ xdg, "publr" })
+        else
+            std.fs.path.join(arena, &.{ home, ".cache", "publr" }),
+    };
+}

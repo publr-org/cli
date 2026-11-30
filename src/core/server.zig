@@ -7,6 +7,7 @@ const skill = @import("skill.zig");
 const builtin = @import("builtin");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
+const ports = @import("ports.zig");
 
 const Config = config_module.Config;
 const Site = sites_module.Site;
@@ -63,7 +64,7 @@ pub fn ensure_port(config: *const Config, site: *Site) !void {
 
     const all = try sites_module.Sites.find(config);
 
-    site.local.port = try all.free_port(&listening);
+    site.local.port = try ports.choose(config, &all);
 
     if (site.local.created_ms == 0) {
         site.local.created_ms = now_ms(config.io);
@@ -98,6 +99,45 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
 
     try std.Io.Dir.cwd().createDirPath(config.io, own);
 
+    var attempt: u32 = 0;
+
+    while (try serve(config, site, publr, more) == .port_taken) : (attempt += 1) {
+        const taken = site.local.port;
+
+        if (attempt == port_retries_max) {
+            std.debug.print("publr: {s} did not start: port {d} is taken\n", .{ site.name, taken });
+            return error.NotStarted;
+        }
+
+        // Something took the port between choosing it and starting (a `publr` of another
+        // config, say): the site gets another.
+        site.local.port = 0;
+        try ensure_port(config, site);
+        std.debug.print("publr: port {d} was taken; {s} is on port {d}\n", .{
+            taken,
+            site.name,
+            site.local.port,
+        });
+    }
+}
+
+/// How many times a site whose port was taken as it started gets another.
+const port_retries_max: u32 = 3;
+/// What `publr serve` says when its port is taken.
+const port_taken_text = "already in use";
+const log_bytes_max: u32 = 16 << 10;
+
+const Served = enum {
+    up,
+    port_taken,
+};
+
+/// `publr serve` spawned once, on the site's port: up once it answers and its server wrote
+/// the marker Publr's commands find it by; `port_taken` when it could not bind the port.
+fn serve(config: *const Config, site: *Site, publr: []const u8, more: []const []const u8) !Served {
+    std.debug.assert(site.local.port > 0);
+
+    const arena = config.arena;
     const log = try log_path(arena, site.*);
     const file = try std.Io.Dir.cwd().createFile(config.io, log, .{});
     defer file.close(config.io);
@@ -110,6 +150,7 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     try argv.appendSlice(arena, &.{ publr, "serve", "--port", port, "--url", url, "--admin-url", admin });
     try argv.appendSlice(arena, more);
 
+    const spawned_ns = std.Io.Clock.real.now(config.io).nanoseconds;
     const child = try std.process.spawn(config.io, .{
         .argv = argv.items,
         .cwd = .{
@@ -129,24 +170,72 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     site.local.pid = if (builtin.os.tag == .wasi) 0 else child.id orelse 0;
     try sites_module.save(config, site.*);
 
-    if (!try wait(config.io, site.local.port, true, start_wait_ms)) {
-        std.debug.print("publr: {s} did not start; see {s}\n", .{ site.name, log });
-        return error.NotStarted;
-    }
-
     // Publr's own commands find the running server by this file; until it is there, a
-    // command beside it would open the database itself.
+    // command beside it would open the database itself. Only one this server wrote counts:
+    // another server may answer on the port, and an old marker may be left from the last.
     const marker = try std.fs.path.join(arena, &.{ site.folder, "data", "publr.db.serve" });
+    var answered = false;
     var waited: u32 = 0;
 
-    while (waited < start_wait_ms) : (waited += poll_ms) {
-        std.Io.Dir.cwd().access(config.io, marker, .{}) catch {
-            try std.Io.sleep(config.io, .fromMilliseconds(poll_ms), .awake);
-            continue;
-        };
+    while (waited < 2 * start_wait_ms) : (waited += poll_ms) {
+        if (try log_says(config, log, port_taken_text)) {
+            return .port_taken;
+        }
 
-        return;
+        if (marker_since(config, marker, site.local.port, spawned_ns)) {
+            return .up;
+        }
+
+        answered = answered or listening(config.io, site.local.port);
+
+        if (!answered and waited >= start_wait_ms) {
+            std.debug.print("publr: {s} did not start; see {s}\n", .{ site.name, log });
+            return error.NotStarted;
+        }
+
+        try std.Io.sleep(config.io, .fromMilliseconds(poll_ms), .awake);
     }
+
+    // Answering all along, with no marker of its own: a release that writes none.
+    return .up;
+}
+
+/// Whether the start of the log says `text`: what `serve` says when it cannot start comes
+/// first, and a poll reads no more than that.
+fn log_says(config: *const Config, log: []const u8, text: []const u8) !bool {
+    std.debug.assert(text.len > 0);
+
+    var buffer: [log_bytes_max]u8 = undefined;
+    const written = std.Io.Dir.cwd().readFile(config.io, log, &buffer) catch |err| {
+        return switch (err) {
+            error.FileNotFound => false,
+            else => err,
+        };
+    };
+
+    return std.mem.indexOf(u8, written, text) != null;
+}
+
+/// The server marker (`<port> <key> <build> <url> <admin>`) names `port` and was written
+/// since `since_ns`: each server writes it anew as it starts.
+fn marker_since(config: *const Config, marker: []const u8, port: u16, since_ns: i96) bool {
+    std.debug.assert(port > 0);
+
+    const cwd = std.Io.Dir.cwd();
+    const stat = cwd.statFile(config.io, marker, .{}) catch return false;
+
+    // A second's slack: a file system may keep coarser times than the clock.
+    if (stat.mtime.nanoseconds + std.time.ns_per_s < since_ns) {
+        return false;
+    }
+
+    var buffer: [1024]u8 = undefined;
+    const text = cwd.readFile(config.io, marker, &buffer) catch return false;
+    var words = std.mem.tokenizeAny(u8, text, " \n");
+    const port_text = words.next() orelse return false;
+    const written_port = std.fmt.parseInt(u16, port_text, 10) catch return false;
+
+    return written_port == port;
 }
 
 pub fn stop(config: *const Config, site: *Site) !void {

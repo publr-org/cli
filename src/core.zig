@@ -22,6 +22,7 @@ pub const skill = @import("core/skill.zig");
 pub const compat = @import("core/compat.zig");
 pub const upgrade = @import("core/upgrade.zig");
 pub const rename = @import("core/rename.zig");
+pub const ports = @import("core/ports.zig");
 
 pub const Config = config.Config;
 pub const Site = sites.Site;

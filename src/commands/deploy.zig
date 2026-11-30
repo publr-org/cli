@@ -258,7 +258,7 @@ fn open_page(
         std.log.warn("deploy progress: {t}", .{err});
         return null;
     };
-    const port = sites.free_port(&core.server.listening) catch |err| {
+    const port = core.ports.choose(config, &sites) catch |err| {
         std.log.warn("deploy progress: {t}", .{err});
         return null;
     };

@@ -26,7 +26,8 @@ or Publr Desktop, which carries the same command and puts it on the PATH when it
 Config lives in `~/Library/Application Support/Publr` (macOS) or `~/.config/publr`
 (`$PUBLR_CONFIG` overrides): `config.zon`, the releases kept (`versions/`), the sign-on key
 every local site trusts, the helper's log. Each site keeps what this computer knows of it
-(port, process) in its own `.publr/local.json`.
+(port, process) in its own `.publr/local.json`. A port is chosen under a lock in the cache
+(below), shared by every config, so two `publr` processes never give two sites the same one.
 
 ## Building
 

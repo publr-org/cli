@@ -4,8 +4,8 @@
 //! LLVM: it builds wasm32 and nothing else, and is never pointed at another target.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const publr_zig = @import("publr_zig");
+const core = @import("../core.zig");
 
 /// How a `wasm32` module is built with it, after Publr's recipe and its compiler_rt.
 pub const wasm_flags = publr_zig.wasm_flags;
@@ -21,32 +21,10 @@ pub const Toolchain = struct {
     cache: []const u8,
 };
 
-/// Where it goes: `$PUBLR_CACHE_DIR`, else the system's cache folder (`~/Library/Caches/Publr`
-/// on macOS, `$XDG_CACHE_HOME/publr` or `~/.cache/publr` elsewhere).
-pub fn cache_dir(arena: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
-    if (environ.get("PUBLR_CACHE_DIR")) |given| {
-        if (given.len > 0) {
-            return given;
-        }
-    }
-
-    const home = environ.get("HOME") orelse return error.NoHome;
-
-    std.debug.assert(home.len > 0);
-
-    return switch (builtin.os.tag) {
-        .macos => std.fs.path.join(arena, &.{ home, "Library", "Caches", "Publr" }),
-        else => if (environ.get("XDG_CACHE_HOME")) |xdg|
-            std.fs.path.join(arena, &.{ xdg, "publr" })
-        else
-            std.fs.path.join(arena, &.{ home, ".cache", "publr" }),
-    };
-}
-
-/// The compiler, written out first if it is not there yet.
+/// The compiler, written out first if it is not there yet, in the command's cache.
 pub fn unpack(init: std.process.Init) !Toolchain {
     const arena = init.arena.allocator();
-    const parent = try cache_dir(arena, init.environ_map);
+    const parent = try core.config.cache_of(arena, init.environ_map);
     const unpacked = try publr_zig.unpack(init.io, arena, parent);
 
     std.debug.assert(unpacked.compiler.len > parent.len);

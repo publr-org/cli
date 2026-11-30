@@ -118,7 +118,7 @@ pub fn run(
 
     // Weighed before the page is drawn: its choice and its bar's parts come from this.
     const size = try transfer.size_of(config.io, config.arena, syncing) orelse transfer.Size{};
-    const port = asked.port orelse try (try core.Sites.find(config)).free_port(&core.server.listening);
+    const port = asked.port orelse try core.ports.choose(config, &try core.Sites.find(config));
     var arriving: Arriving = undefined;
 
     try arriving.open(config, publr, release, site.email, port, "cloning", .{
