@@ -3,6 +3,10 @@
 const std = @import("std");
 const credentials = @import("../../core.zig").credentials;
 
+pub const env_here = "This site is on this computer: build a branch's plugin in the branch's " ++
+    "folder (`publr environments locate --name <name>` gives it), with `publr plugin build " ++
+    "--name <plugin>` there.";
+
 pub const is_a_site = "This folder is a Publr site itself: it works on itself, and is never " ++
     "linked to another.";
 

@@ -2,12 +2,14 @@
 //! MCP server over standard input and output that passes each message, as it came, to the
 //! site the tool's folder works on (`mcp_local/folder.zig`), signed in as this computer
 //! (`mcp_local/sign_in.zig`), and the site's answer back. The tools are the site's, so one
-//! `publr` serves sites on any release; only `link` is this program's own.
+//! `publr` serves sites on any release; only `link` is this program's own, and the `run` of
+//! `plugin build` and `plugin sdk`, which build here as `publr` does.
 const std = @import("std");
 const core = @import("../core.zig");
 const folder_module = @import("mcp/folder.zig");
 const sign_in_module = @import("mcp/sign_in.zig");
 const texts = @import("mcp/texts.zig");
+const plugin_build = @import("plugin_build.zig");
 
 const credentials = core.credentials;
 const remote = core.remote;
@@ -54,6 +56,10 @@ const instructions = mcp.instructions ++
     \\This server works on the Publr site the open folder is linked to. When a tool answers
     \\that the folder is not linked yet, ask your person which site it is for, then call
     \\`link` with its address.
+    \\
+    \\Plugins are built on this computer: `run` with ["plugin", "build", "--name", "<name>"]
+    \\builds plugins/<name> in the open folder and installs it on the site (put "--env" and a
+    \\branch's name first to install it there); ["plugin", "build", "--help"] says more.
 ;
 
 const link_tool = "{\"name\":\"link\",\"description\":\"Link the open folder to a " ++
@@ -343,6 +349,12 @@ fn call(local: *Local, init: std.process.Init, asked: Asked) !void {
         return link(local, init, asked.id, params);
     }
 
+    if (eql(tool, "run")) {
+        if (try built_here(arena, params)) |words| {
+            return build_here(local, init, asked.id, words);
+        }
+    }
+
     const site = switch (try reach(local, init, true)) {
         .site => |found| found,
         .says => |text| return text_result(local.out, asked.id, text, true),
@@ -446,6 +458,129 @@ fn started(init: std.process.Init, folder: []const u8) ?[]const u8 {
     core.server.start(&config, &site, publr) catch return null;
 
     return core.server.admin_origin(arena, site) catch null;
+}
+
+/// The words of a `run` this program answers itself, as `publr` does: `plugin build` (but
+/// for the site's own `--files` operation) and `plugin sdk`, which compile and write files
+/// on this computer. Null for every other command, which goes to the site.
+const Built = struct {
+    /// `--env <name>` put first: a branch or environment of the site.
+    env: ?[]const u8 = null,
+    words: []const []const u8,
+};
+
+fn built_here(arena: std.mem.Allocator, params: Value) !?Built {
+    std.debug.assert(params == .object);
+
+    const arguments = params.object.get("arguments") orelse return null;
+    const given = if (arguments == .object) arguments.object.get("args") orelse return null else {
+        return null;
+    };
+
+    if (given != .array or given.array.items.len > mcp.args_max) {
+        return null;
+    }
+
+    var words: std.ArrayList([]const u8) = .empty;
+
+    for (given.array.items) |item| {
+        if (item != .string) {
+            return null;
+        }
+
+        try words.append(arena, item.string);
+    }
+
+    var asked: Built = .{
+        .words = words.items,
+    };
+
+    if (asked.words.len >= 2 and eql(asked.words[0], "--env")) {
+        asked.env = asked.words[1];
+        asked.words = asked.words[2..];
+    }
+
+    if (!plugin_build.handles(asked.words)) {
+        return null;
+    }
+
+    return asked;
+}
+
+/// Output kept from a build run here: a compiler's errors fit many times over.
+const build_output_bytes_max: u32 = 1 << 20;
+
+/// `plugin build` or `plugin sdk` run by this very program in the folder the tool works in:
+/// for a site elsewhere with `--site` (and `--env`), signed in as this tool's device; for the
+/// site the folder is, by its own Publr. Its output, and its errors, are the answer.
+fn build_here(local: *Local, init: std.process.Init, id: Value, asked: Built) !void {
+    std.debug.assert(asked.words.len >= 2);
+
+    const arena = init.arena.allocator();
+    // Signed in first: the device's approval covers what the build changes on the site.
+    const site = switch (try reach(local, init, true)) {
+        .site => |found| found,
+        .says => |text| return text_result(local.out, id, text, true),
+    };
+    var argv: std.ArrayList([]const u8) = .empty;
+
+    try argv.append(arena, try std.process.executablePathAlloc(init.io, arena));
+
+    const folder = switch (try folder_module.find(init.io, arena, local.start)) {
+        .linked, .copy => |found| linked: {
+            try argv.appendSlice(arena, &.{ "--site", site.address });
+
+            if (asked.env) |name| {
+                try argv.appendSlice(arena, &.{ "--env", name });
+            }
+
+            break :linked found.folder;
+        },
+        .serving, .stopped => |found| here: {
+            if (asked.env != null) {
+                return text_result(local.out, id, texts.env_here, true);
+            }
+
+            break :here found.folder;
+        },
+        .none => return text_result(local.out, id, try texts.not_linked(init, local.start), true),
+    };
+
+    try argv.appendSlice(arena, asked.words);
+
+    // The tool's own device, never the person's sign-in: its credentials are the child's.
+    var environ = try init.environ_map.clone(arena);
+
+    _ = environ.swapRemove("PUBLR_SITE");
+
+    if (try credentials.path_of(init, .tools)) |path| {
+        try environ.put("PUBLR_CREDENTIALS", path);
+    }
+
+    const result = std.process.run(arena, init.io, .{
+        .argv = argv.items,
+        .cwd = .{
+            .path = folder,
+        },
+        .environ_map = &environ,
+        .stdout_limit = .limited(build_output_bytes_max),
+        .stderr_limit = .limited(build_output_bytes_max),
+    }) catch |err| {
+        const text = try std.fmt.allocPrint(arena, "publr {s} {s} could not run: {t}", .{
+            asked.words[0],
+            asked.words[1],
+            err,
+        });
+
+        return text_result(local.out, id, text, true);
+    };
+    const succeeded = result.term == .exited and result.term.exited == 0;
+    const said = try std.mem.concat(arena, u8, &.{ result.stdout, result.stderr });
+    const text = if (std.mem.trim(u8, said, " \r\n\t").len > 0)
+        said
+    else if (succeeded) "Done." else "It failed and said nothing.";
+
+    try text_result(local.out, id, text, !succeeded);
 }
 
 /// `link`: names the site the folder works on, then signs this computer in to it.
@@ -583,6 +718,33 @@ test "the stand-in tools are the site's three by name, and link" {
     try std.testing.expectEqualStrings("link", tools[3].object.get("name").?.string);
     try std.testing.expect(folder_flag(&.{"--folder"}) == null);
     try std.testing.expectEqualStrings("/a", folder_flag(&.{ "--folder", "/a" }).?.?);
+}
+
+test "run builds plugins here; every other command goes to the site" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const parse = struct {
+        fn params(into: std.mem.Allocator, text: []const u8) !Value {
+            return std.json.parseFromSliceLeaky(Value, into, text, .{});
+        }
+    };
+    const build = try built_here(arena, try parse.params(arena, "{\"name\":\"run\",\"arguments\":" ++
+        "{\"args\":[\"--env\",\"fix\",\"plugin\",\"build\",\"--name\",\"greeter\"]}}"));
+
+    try std.testing.expectEqualStrings("fix", build.?.env.?);
+    try std.testing.expectEqual(@as(usize, 4), build.?.words.len);
+
+    const sdk = try built_here(arena, try parse.params(arena, "{\"arguments\":" ++
+        "{\"args\":[\"plugin\",\"sdk\",\"--out\",\"sdk\"]}}"));
+
+    try std.testing.expect(sdk.?.env == null);
+    try std.testing.expect(try built_here(arena, try parse.params(arena, "{\"arguments\":" ++
+        "{\"args\":[\"plugin\",\"list\"]}}")) == null);
+    try std.testing.expect(try built_here(arena, try parse.params(arena, "{\"arguments\":" ++
+        "{\"args\":[\"plugin\",\"build\",\"--files\",\"[]\"]}}")) == null);
+    try std.testing.expect(try built_here(arena, try parse.params(arena, "{}")) == null);
 }
 
 test "the site's tools gain link" {
