@@ -183,12 +183,20 @@ fn run(init: std.process.Init) !u8 {
     if (plugin_build_command.handles(words)) {
         const address = try elsewhere(init, &config, globals);
 
+        if (globals.env != null and address == null) {
+            return env_on_this_computer();
+        }
+
         return plugin_build_command.run_command(init, &config, address, globals.env, words);
     }
 
     // `plugin module --out` is the command's: it asks for every piece and writes the file.
     if (plugin_module_command.handles(words)) {
         const address = try elsewhere(init, &config, globals);
+
+        if (globals.env != null and address == null) {
+            return env_on_this_computer();
+        }
 
         return plugin_module_command.run(init, &config, address, globals.env, words);
     }
@@ -205,6 +213,14 @@ fn run(init: std.process.Init) !u8 {
 
         return hand_on(init, &config, globals.env, words);
     };
+
+    if (globals.env != null) {
+        std.debug.print("publr: --env names a branch of a site on Cloud, for a command sent " ++
+            "to it (`publr --site <address> --env <branch> <command>`); `{s}` is this " ++
+            "command's own and takes none\n", .{words[0]});
+        return 2;
+    }
+
     const rest: []const []const u8 = words[1..];
     var out_buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
@@ -285,7 +301,8 @@ pub fn own(words: []const []const u8) ?Command {
 const Globals = struct {
     /// `--site <address>`: the Publr elsewhere a command goes to.
     site: ?[]const u8 = null,
-    /// `--env <name>`: one of that site's copies, or of the site here.
+    /// `--env <name>`: one of that site's copies; a command run here, by this command or a
+    /// site on this computer, has none.
     env: ?[]const u8 = null,
     /// `--publr <release|path>`: the Publr every site runs for this call.
     publr: ?[]const u8 = null,
@@ -319,6 +336,16 @@ fn take_globals(words: *[]const []const u8) !Globals {
     }
 
     return globals;
+}
+
+/// `--env` with no site elsewhere, for a command run here: a site on this computer keeps no
+/// copies, so the command would run on the site itself.
+fn env_on_this_computer() u8 {
+    std.debug.print("publr: --env names a branch of a site on Cloud, and a site on this " ++
+        "computer has no copies: for a Cloud branch, `publr --site <address> --env <branch> " ++
+        "<command>`\n", .{});
+
+    return 2;
 }
 
 /// The Publr elsewhere a command goes to: `--site`, else `PUBLR_SITE`, else the one this
