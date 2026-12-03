@@ -19,6 +19,7 @@ const pull_command = @import("commands/pull.zig");
 const push_command = @import("commands/push.zig");
 const deploy_command = @import("commands/deploy.zig");
 const seed_command = @import("commands/seed.zig");
+const report_command = @import("commands/report.zig");
 const toolchain = @import("commands/toolchain.zig");
 const clash = @import("clash.zig");
 
@@ -101,6 +102,8 @@ const usage =
     \\  publr plugin sdk --out <folder>  the SDK plugins build against, as the site here (or at
     \\                             --site) runs it
     \\  publr zig <args>           the compiler it carries (wasm32 only)
+    \\  publr report ["<what happened>"]  this session packed for Publr to see: shown first,
+    \\                             sent only with --send <file> (--notes, --transcript)
     \\
     \\Inside a site's folder every other command goes to the Publr it runs:
     \\`publr content list`, `publr serve`, `publr agents`.
@@ -188,6 +191,13 @@ fn run(init: std.process.Init) !u8 {
         }
 
         return plugin_build_command.run_command(init, &config, address, globals.env, words);
+    }
+
+    // `report` is the command's: it packs this session, and sends it only when asked.
+    if (std.mem.eql(u8, words[0], "report")) {
+        const address = try elsewhere(init, &config, globals);
+
+        return report_command.run(init, &config, address, globals.env, version, words[1..]);
     }
 
     // `plugin module --out` is the command's: it asks for every piece and writes the file.
@@ -1095,6 +1105,7 @@ test {
     std.testing.refAllDecls(push_command);
     std.testing.refAllDecls(deploy_command);
     std.testing.refAllDecls(seed_command);
+    std.testing.refAllDecls(report_command);
     std.testing.refAllDecls(toolchain);
     std.testing.refAllDecls(clash);
 }

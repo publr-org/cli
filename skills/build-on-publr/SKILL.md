@@ -87,6 +87,15 @@ Most needs stop at 2, 3 or 4. Reaching rung 5 is rare and must be justified in w
 - Keep a secret in the database, an app, a plugin's source or the repository.
 - Weaken a check, a test or a permission to make something pass.
 
+## When something does not work, or the person has feedback
+
+When the person says something is wrong, slow or missing in Publr, or wants to give
+feedback: write your notes (what they asked; what you did, in order; what did not work and
+how you got around it; what you looked for and did not find, `publr find` searches
+included; what was surprisingly good), then `publr report "<their words>" --notes <file>`.
+It packs the session and says what is in it, sending nothing. Show them; only when they
+say yes, `publr report --send <file>`, and give them the report id it answers.
+
 ## Checklist before finishing
 
 - [ ] Every requirement sits on the lowest rung of the ladder that works.
