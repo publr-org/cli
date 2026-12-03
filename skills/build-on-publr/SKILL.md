@@ -24,10 +24,10 @@ templates read at runtime, never compiled). It is never a modified core.
      flag needed.
    - Neither: `publr ls` lists the sites on this computer; ask which one, or make one with
      `publr new <name>`.
-2. **Read the guide the site's Publr carries:** `publr agents`. It describes
-   exactly the Publr in front of you (its SDK, its permissions, how plugins and apps are
-   built), so where it and this skill differ, it wins. Read it whole before changing
-   anything.
+2. **Find what the task needs:** `publr find "<what you want to do>"` answers the commands
+   and guide entries that fit, from the Publr in front of you. Read the entries it names.
+   The whole guide is `publr agents` (its SDK, its permissions, how plugins and apps are
+   built); where it and this skill differ, it wins.
 3. **Find where the project runs.**
    - Here: `publr agents` ends by saying whether this site's server runs and at which
      address (what to open in a browser). If none runs, `publr start` runs it in the
