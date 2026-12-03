@@ -2,12 +2,13 @@
 //! the person to see, and sent to Publr (reports.publr.app) only when they agree:
 //! `publr report --send <file>`. In it: their words and the agent's own account, the agent's
 //! transcript (found for Claude Code and Codex, or `--transcript`), what the site's Publr
-//! logged of the session, the site's structure, its apps and plugins as files, and the
-//! versions. Secrets, emails and this computer's home folder are taken out first; no
-//! content, people's data or media goes.
+//! logged of the session, the site's structure, its content anonymised (`report/anonymise.zig`),
+//! its apps and plugins as files, and the versions. Secrets, emails and this computer's home
+//! folder are taken out everywhere; no media goes.
 
 const std = @import("std");
 const core = @import("../core.zig");
+const anonymise = @import("report/anonymise.zig");
 
 const Config = core.Config;
 
@@ -20,6 +21,9 @@ const transcript_bytes_max: usize = 48 << 20;
 const file_bytes_max: usize = 1 << 20;
 const files_bytes_max: usize = 8 << 20;
 const answer_bytes_max: usize = 8 << 20;
+/// Content types read, and the newest records of each.
+const types_max: usize = 100;
+const records_per_type = "50";
 
 pub const usage =
     \\usage: publr report ["<what happened, in the person's words>"] [--notes <file>|-]
@@ -33,9 +37,10 @@ pub const usage =
     \\In it: the words given; the agent's notes (--notes, `-` for stdin); the agent's
     \\transcript (Claude Code and Codex found on their own, any other with --transcript);
     \\what the site's Publr logged (`activity list`); the site's content types, taxonomies,
-    \\roles and plugins; its apps and plugins as files; the versions. Taken out first:
-    \\secrets and tokens, emails, this computer's home folder. Never content, people's data or
-    \\media.
+    \\roles and plugins; each type's newest 50 records; its apps and plugins as files; the
+    \\versions. Content keeps its shape only: what people wrote becomes x's, emails and
+    \\addresses example ones, passwords and places go. Taken out everywhere: secrets and
+    \\tokens, emails, this computer's home folder. Never media.
     \\
     \\An agent, when the person wants to report a problem or give feedback: write your notes
     \\first, honestly and briefly: what the person asked; what you did, in order; what did
@@ -108,8 +113,9 @@ pub fn run(
         });
     }
 
-    // What the site's Publr says: its log and its structure.
+    // What the site's Publr says: its structure, its content anonymised, its log.
     var site_version: []const u8 = "";
+    var content_records: u32 = 0;
     if (address != null or site_folder != null) {
         const publr = if (site_folder) |folder| blk: {
             const site = try core.sites.load(config, folder, folder);
@@ -118,21 +124,43 @@ pub fn run(
 
         if (publr) |binary| site_version = version_of(init, arena, binary);
 
+        const site: Site = .{
+            .init = init,
+            .arena = arena,
+            .publr = publr,
+            .folder = site_folder,
+            .address = address,
+            .env = env,
+        };
         const reads = [_]struct { name: []const u8, about: []const u8, words: []const []const u8 }{
-            .{ .name = "activity.json", .about = "what the site's Publr logged, newest 200", .words = &.{ "activity", "list", "--limit", "200" } },
             .{ .name = "structure/content_types.json", .about = "content types", .words = &.{ "content_type", "list" } },
             .{ .name = "structure/taxonomies.json", .about = "taxonomies", .words = &.{ "taxonomy", "list" } },
             .{ .name = "structure/roles.json", .about = "roles", .words = &.{ "role", "list" } },
             .{ .name = "structure/plugins.json", .about = "plugins", .words = &.{ "plugin", "list" } },
         };
+        var type_list: []const u8 = "";
 
         for (reads) |read| {
-            const answer = ask_site(init, arena, publr, site_folder, address, env, read.words) catch continue;
+            const answer = site.ask(read.words);
             if (answer.len == 0) continue;
+            if (std.mem.eql(u8, read.name, "structure/content_types.json")) type_list = answer;
             try parts.append(arena, .{
                 .name = read.name,
                 .bytes = try redact(arena, answer, home),
                 .about = read.about,
+            });
+        }
+
+        // Each type's records, anonymised by its fields; the fields also anonymise the log.
+        var types: std.StringHashMapUnmanaged([]const anonymise.Field) = .empty;
+        content_records = try add_content(site, type_list, home, &types, &parts);
+
+        const log = site.ask(&.{ "activity", "list", "--limit", "200" });
+        if (log.len > 0) {
+            try parts.append(arena, .{
+                .name = "activity.json",
+                .bytes = try redact(arena, try anonymise.activity(arena, log, &types), home),
+                .about = "what the site's Publr logged, newest 200, anonymised",
             });
         }
     }
@@ -180,15 +208,16 @@ pub fn run(
 
     try out.print("Packed, not sent: {s} ({d} KiB)\n\nIn it:\n", .{ file_path, @max(1, size / 1024) });
     for (parts.items) |part| {
-        if (std.mem.startsWith(u8, part.name, "site/")) continue;
+        if (std.mem.startsWith(u8, part.name, "site/") or std.mem.startsWith(u8, part.name, "content/")) continue;
         try out.print("  {s:<32} {s}, {d} KiB\n", .{ part.name, part.about, (part.bytes.len + 1023) / 1024 });
     }
+    if (content_records > 0) try out.print("  {s:<32} each type's newest records, anonymised: {d} records\n", .{ "content/", content_records });
     if (files_kept > 0) try out.print("  {s:<32} the site's apps and plugins, {d} files\n", .{ "site/", files_kept });
     if (transcript == null) {
         try out.writeAll("  (no transcript found: pass one with --transcript <file>)\n");
     }
-    try out.writeAll("\nTaken out: secrets and tokens, emails, this computer's home folder. No content, " ++
-        "people's data or media.\n");
+    try out.writeAll("\nTaken out: secrets and tokens, emails, this computer's home folder. Content keeps " ++
+        "its shape only: what people wrote becomes x's, emails and addresses example ones. No media.\n");
 
     if (agent.len > 0 or !interactive(init.io)) {
         try out.print("\nAsk the person whether to send it. If they agree: publr report --send {s}\n", .{file_path});
@@ -375,32 +404,83 @@ fn read_tail(io: std.Io, arena: std.mem.Allocator, path: []const u8) ![]const u8
 
 /// What the site's Publr answers to `words`: the site on this computer run in its folder as
 /// its administrator, or the site elsewhere as this device.
-fn ask_site(
+/// The site a report reads: on this computer, its Publr run in its folder as its
+/// administrator; elsewhere, asked as this device.
+const Site = struct {
     init: std.process.Init,
     arena: std.mem.Allocator,
     publr: ?[]const u8,
     folder: ?[]const u8,
     address: ?[]const u8,
     env: ?[]const u8,
-    words: []const []const u8,
-) ![]const u8 {
-    if (address) |site| {
-        var answer: std.Io.Writer.Allocating = .init(arena);
-        const code = try core.remote.forward(init, site, words, env, &answer.writer);
-        return if (code == 0) answer.written() else "";
+
+    /// What the site answers to `words`; empty when it refuses or cannot be asked.
+    fn ask(site: Site, words: []const []const u8) []const u8 {
+        return site.ask_or_fail(words) catch "";
     }
 
-    const argv = try std.mem.concat(arena, []const u8, &.{ &.{ publr.?, "--as-admin" }, words });
-    const result = try std.process.run(arena, init.io, .{
-        .argv = argv,
-        .cwd = .{
-            .path = folder.?,
-        },
-        .stdout_limit = .limited(answer_bytes_max),
-        .stderr_limit = .limited(64 << 10),
-    });
+    fn ask_or_fail(site: Site, words: []const []const u8) ![]const u8 {
+        if (site.address) |address| {
+            var answer: std.Io.Writer.Allocating = .init(site.arena);
+            const code = try core.remote.forward(site.init, address, words, site.env, &answer.writer);
+            return if (code == 0) answer.written() else "";
+        }
 
-    return if (core.versions.succeeded(result.term)) result.stdout else "";
+        const argv = try std.mem.concat(site.arena, []const u8, &.{ &.{ site.publr.?, "--as-admin" }, words });
+        const result = try std.process.run(site.arena, site.init.io, .{
+            .argv = argv,
+            .cwd = .{
+                .path = site.folder.?,
+            },
+            .stdout_limit = .limited(answer_bytes_max),
+            .stderr_limit = .limited(64 << 10),
+        });
+
+        return if (core.versions.succeeded(result.term)) result.stdout else "";
+    }
+};
+
+/// Each content type's newest records with their documents, anonymised by its fields, as
+/// `content/<type>.json`; `types` keeps the fields by handle. Answers how many records.
+fn add_content(
+    site: Site,
+    type_list: []const u8,
+    home: []const u8,
+    types: *std.StringHashMapUnmanaged([]const anonymise.Field),
+    parts: *std.ArrayList(Part),
+) !u32 {
+    const arena = site.arena;
+    const Listed = struct {
+        types: []const struct {
+            handle: []const u8,
+        } = &.{},
+    };
+    const listed = std.json.parseFromSliceLeaky(Listed, arena, type_list, .{
+        .ignore_unknown_fields = true,
+    }) catch return 0;
+    var total: u32 = 0;
+
+    for (listed.types[0..@min(listed.types.len, types_max)]) |listed_type| {
+        const handle = listed_type.handle;
+        const fields = try anonymise.fields_of(arena, site.ask(&.{ "content_type", "get", "--type", handle }));
+        try types.put(arena, handle, fields);
+
+        const answer = site.ask(&.{ "record", "list", "--type", handle, "--documents", "true", "--limit", records_per_type });
+        if (answer.len == 0) continue;
+
+        const clean = try anonymise.records(arena, answer, fields);
+        const count = std.mem.count(u8, clean, "\"type_id\"");
+        if (count == 0) continue;
+
+        total += @intCast(count);
+        try parts.append(arena, .{
+            .name = try std.fmt.allocPrint(arena, "content/{s}.json", .{handle}),
+            .bytes = try redact(arena, clean, home),
+            .about = "",
+        });
+    }
+
+    return total;
 }
 
 fn version_of(init: std.process.Init, arena: std.mem.Allocator, binary: []const u8) []const u8 {
@@ -808,4 +888,8 @@ test "words and flags" {
     try std.testing.expect(skipped("img/a.png", "a.png"));
     try std.testing.expect(skipped("x/.env.local", ".env.local"));
     try std.testing.expect(!skipped("www/index.publr", "index.publr"));
+}
+
+test {
+    _ = anonymise;
 }
