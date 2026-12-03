@@ -1,6 +1,7 @@
 //! A site's server: `publr serve` in its folder, on its port, in a process group of its own so
-//! it outlives the command and the terminal. Whether a site runs is whether its port answers;
-//! the recorded pid is only how it is stopped.
+//! it outlives the command and the terminal. Whether a site runs is whether a Publr answers
+//! on its port (any other program may hold the port); the recorded pid is only how it is
+//! stopped.
 
 const std = @import("std");
 const skill = @import("skill.zig");
@@ -31,7 +32,49 @@ pub fn listening(io: std.Io, port: u16) bool {
 }
 
 pub fn running(io: std.Io, site: Site) bool {
-    return site.local.port > 0 and listening(io, site.local.port);
+    return site.local.port > 0 and answers_publr(io, site.local.port);
+}
+
+/// How long a port has to say it is a Publr: a local server answers in a few ms.
+const health_wait_ms: u32 = 500;
+const health_bytes_max: u32 = 4 << 10;
+
+/// A Publr answers on `port`: `/api/health`, asked on the admin's host (where a server with
+/// the admin split answers it), says 200 and its version. Another program holding the port
+/// answers something else, or nothing in time.
+pub fn answers_publr(io: std.Io, port: u16) bool {
+    std.debug.assert(port > 0);
+
+    const address = std.Io.net.IpAddress.parse("127.0.0.1", port) catch return false;
+    // A connection on this computer is taken or refused at once; the answer is what can wait.
+    const stream = address.connect(io, .{
+        .mode = .stream,
+    }) catch return false;
+    defer stream.close(io);
+
+    var ask_buffer: [128]u8 = undefined;
+    const ask = std.fmt.bufPrint(&ask_buffer, "GET /api/health HTTP/1.1\r\nHost: admin.localhost:{d}\r\nConnection: close\r\n\r\n", .{port}) catch return false;
+    var writer = stream.writer(io, &.{});
+    writer.interface.writeAll(ask) catch return false;
+
+    const deadline: std.Io.Timeout = .{
+        .deadline = .fromNow(io, .{
+            .raw = .fromMilliseconds(health_wait_ms),
+            .clock = .awake,
+        }),
+    };
+    var answer: [health_bytes_max]u8 = undefined;
+    var len: usize = 0;
+
+    while (len < answer.len) {
+        const got = stream.socket.receiveTimeout(io, answer[len..], deadline) catch break;
+        if (got.data.len == 0) break;
+        len += got.data.len;
+    }
+
+    const text = answer[0..len];
+    return std.mem.startsWith(u8, text, "HTTP/1.1 200") and
+        std.mem.indexOf(u8, text, "\"version\"") != null;
 }
 
 pub fn site_url(arena: std.mem.Allocator, site: Site) ![]const u8 {
@@ -85,7 +128,9 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
 
     try ensure_port(config, site);
 
-    if (listening(config.io, site.local.port)) {
+    // Already up. Another program on the port is not the site: serving finds the port taken
+    // and the site gets another.
+    if (answers_publr(config.io, site.local.port)) {
         return;
     }
 
