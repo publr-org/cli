@@ -3,13 +3,14 @@
 //! dashboard, which makes it a project at the address asked for (or one made from the
 //! folder's name); then the folder carries the link to it (`cloud.json`) and this computer is
 //! signed in there, so it pulls and pushes. A linked folder is refused: its changes go up as
-//! a branch, never over the live site. While it goes, the clone's progress page shows it, on
-//! a server of its own beside the site's (`clone/arriving.zig`).
+//! a branch, never over the live site. The project is made first, empty and arriving: its own
+//! address shows the deploy as it goes (`move.zig`), and Desktop reads it from `--progress json`.
 
 const std = @import("std");
 const api = @import("publr_api");
 const core = @import("../core.zig");
-const Arriving = @import("clone/arriving.zig").Arriving;
+const move_module = @import("move.zig");
+const Move = move_module.Move;
 
 const Config = core.Config;
 const archive = core.archive;
@@ -25,12 +26,6 @@ const upload_piece_bytes: u32 = 256 << 10;
 const ending_len: u32 = 6;
 const slug_len_max: u32 = 63;
 const spaces_max: u32 = 64;
-/// The scratch site's own administrator, who watches the page; nobody signs in as it
-/// elsewhere.
-const page_email = "deploy@publr.localhost";
-/// How long the page's server stays after the end while a page is shown, for it to show
-/// the end (it asks every few hundred milliseconds).
-const shown_linger_ms: u32 = 15_000;
 /// How long Cloud may take to answer at the new address.
 const live_wait_ms: u32 = 90_000;
 
@@ -42,9 +37,6 @@ pub const usage =
 
 /// What Cloud said when it refused, for the page.
 var refused_because: []const u8 = "";
-/// How long the page's server stays after the end: only while a page is shown, opened in
-/// the browser or by the program driving the command (`--progress json`).
-var linger_ms: u32 = 0;
 
 const Options = struct {
     /// Behind the Publr Cloud runs: moved to it first, a step of its own (not a word).
@@ -53,13 +45,11 @@ const Options = struct {
     slug: []const u8 = "",
     name: []const u8 = "",
     dashboard: []const u8 = "",
-    /// One JSON line per step on stdout instead of the words, for a program driving it
-    /// (Publr Desktop): `{"stage":"packing"}`, `{"stage":"uploading","done":…,"total":…}`,
-    /// `{"stage":"starting"}`, `{"stage":"done","address":…,"admin":…,…}`, or
-    /// `{"stage":"failed","error":…,"message":…}`. `{"stage":"page","url":…}` names the
-    /// progress page as soon as it is up.
+    /// One JSON line per change on stdout instead of the words, for a program driving it
+    /// (Publr Desktop): the move's record (`move.zig`), ending `ready` with the project's
+    /// address, admin and ids, or `failed` with why.
     json: bool = false,
-    /// The progress page opened in the browser (not with `--no-open`).
+    /// The project's arrival page opened in the browser (not with `--no-open`).
     open: bool = true,
 };
 
@@ -175,7 +165,6 @@ pub fn run(
         .config = config,
         .dashboard = options.dashboard,
         .token = token,
-        .events = if (options.json) events else null,
     };
 
     if (options.space.len == 0) {
@@ -186,7 +175,7 @@ pub fn run(
         options.slug = try slug_with(config.arena, options.name, &random_ending(config.io));
     }
 
-    return deploy(init, client, out, publr, folder, options);
+    return deploy(init, client, out, events, publr, folder, options);
 }
 
 /// The site moved to the release Cloud runs before it is packed (`publr upgrade`): backed up,
@@ -217,6 +206,7 @@ fn deploy(
     init: std.process.Init,
     client: Client,
     out: *std.Io.Writer,
+    events: *std.Io.Writer,
     publr: []const u8,
     folder: []const u8,
     options: Options,
@@ -225,117 +215,32 @@ fn deploy(
         return 1;
     }
 
-    var arriving: Arriving = undefined;
-    const page = open_page(init, client, out, publr, &arriving, options);
-    const code = go(init, client, out, publr, folder, page, options) catch |err| {
-        stopped(page, @errorName(err));
+    var move = Move.begin(client.config, events, if (options.json) .json else .terminal, .{
+        .direction = "up",
+        .name = options.name,
+        .update_first = options.update_first,
+    });
+    const code = go(init, client, out, publr, folder, &move, options) catch |err| {
+        move.fail(@errorName(err));
         return err;
     };
 
     if (code != 0) {
-        stopped(page, if (refused_because.len > 0) refused_because else "Publr Cloud did not make it.");
+        move.fail(if (refused_because.len > 0) refused_because else "Publr Cloud did not make it.");
     }
 
     return code;
 }
 
-/// The progress page up beside the site, named and opened; null, having said why, when it
-/// could not be (the deploy goes on without it).
-fn open_page(
-    init: std.process.Init,
-    client: Client,
-    out: *std.Io.Writer,
-    publr: []const u8,
-    arriving: *Arriving,
-    options: Options,
-) ?*Arriving {
-    const config = client.config;
-    const release = release_of(config, publr) catch |err| {
-        std.log.warn("deploy progress: which Publr: {t}", .{err});
-        return null;
-    };
-    const sites = core.Sites.find(config) catch |err| {
-        std.log.warn("deploy progress: {t}", .{err});
-        return null;
-    };
-    const port = core.ports.choose(config, &sites) catch |err| {
-        std.log.warn("deploy progress: {t}", .{err});
-        return null;
-    };
-    const where = std.fmt.allocPrint(config.arena, "Publr Cloud · {s}", .{options.slug}) catch return null;
-
-    arriving.open(config, publr, release, page_email, port, "deploying", .{
-        .direction = "up",
-        .update_first = options.update_first,
-        .name = options.name,
-        .folder = where,
-    }) catch |err| {
-        std.log.warn("deploy progress: the page did not start: {t}", .{err});
-        return null;
-    };
-
-    const link = arriving.link() catch return null;
-
-    out.print("Deploying {s} to Cloud. Follow it at {s}\n", .{ options.name, link }) catch {};
-    out.flush() catch {};
-    client.event(.{
-        .stage = "page",
-        .url = link,
-    }) catch {};
-
-    if (options.open and !options.json and init.environ_map.get("PUBLR_NO_BROWSER") == null) {
-        core.login.open_browser(init, link);
-        linger_ms = shown_linger_ms;
-    }
-
-    if (options.json) {
-        linger_ms = shown_linger_ms;
-    }
-
-    return arriving;
-}
-
-/// The release `publr` is (`publr --version`): where the page's plugin is kept built.
-fn release_of(config: *const Config, publr: []const u8) ![]const u8 {
-    const result = try std.process.run(config.arena, config.io, .{
-        .argv = &.{ publr, "--version" },
-    });
-    const said = std.mem.trim(u8, result.stdout, " \r\n");
-    const prefix = "publr ";
-
-    if (!versions.succeeded(result.term) or !std.mem.startsWith(u8, said, prefix)) {
-        return error.NoVersion;
-    }
-
-    return said[prefix.len..];
-}
-
-/// The page says why it stopped, keeps its server while the person reads it, then goes.
-fn stopped(page: ?*Arriving, why: []const u8) void {
-    const arriving = page orelse return;
-
-    arriving.progress.phase = "failed";
-    arriving.progress.problem = why;
-    arriving.finish(linger_ms);
-}
-
-/// The page told the phase now.
-fn phase(page: ?*Arriving, now: []const u8) void {
-    const arriving = page orelse return;
-
-    arriving.progress.phase = now;
-    _ = arriving.feed(true) catch "";
-}
-
-/// The upload's bytes, told to the page as they go.
-fn told_uploaded(context: *anyopaque, done: u64, size: u64) void {
-    const arriving: *Arriving = @ptrCast(@alignCast(context));
-
-    arriving.progress.phase = "uploading";
-    arriving.progress.done_bytes = done;
-    arriving.progress.total_bytes = size;
-    _ = arriving.feed(done == size) catch "";
-}
+/// The project made on Cloud before anything is sent: empty, its address showing the deploy.
+const Made = struct {
+    id: []const u8,
+    slug: []const u8,
+    project_id: []const u8,
+    address: []const u8 = "",
+    admin: []const u8 = "",
+    arrival_token: []const u8 = "",
+};
 
 fn go(
     init: std.process.Init,
@@ -343,11 +248,46 @@ fn go(
     out: *std.Io.Writer,
     publr: []const u8,
     folder: []const u8,
-    page: ?*Arriving,
+    move: *Move,
     options: Options,
 ) !u8 {
     const config = client.config;
     const arena = config.arena;
+
+    // The project first, at the address asked for: taken now, its page up from here on.
+    const asked = try std.json.Stringify.valueAlloc(arena, .{
+        .space = options.space,
+        .name = options.name,
+        .slug = options.slug,
+        .exact = true,
+        .arriving = true,
+    }, .{});
+    const made = try client.answered(Made, try client.call("cloud.create_project", asked)) orelse return 1;
+
+    move.progress.slug = made.slug;
+    move.progress.project = made.id;
+    move.progress.project_id = made.project_id;
+    move.progress.address = made.address;
+    move.progress.admin = made.admin;
+
+    if (made.arrival_token.len > 0 and made.admin.len > 0) {
+        const at = std.mem.indexOf(u8, made.admin, "/admin") orelse made.admin.len;
+
+        move.target = .{
+            .remote = .{
+                .address = made.admin[0..at],
+                .token = made.arrival_token,
+            },
+        };
+    }
+
+    try out.print("Deploying {s} to {s}. Follow it at {s}\n", .{ options.name, made.address, made.admin });
+    try out.flush();
+
+    if (options.open and !options.json and made.admin.len > 0 and init.environ_map.get("PUBLR_NO_BROWSER") == null) {
+        core.login.open_browser(init, made.admin);
+    }
+
     const exported = try site_data.scratch_beside(config, folder, "deploy");
     const file = try std.fmt.allocPrint(arena, "{s}{s}", .{ exported, archive.extension });
     defer {
@@ -363,47 +303,30 @@ fn go(
     var exporter = publr;
 
     if (options.update_first) {
-        try client.event(.{
-            .stage = "updating",
-        });
-        phase(page, "updating");
-        try progress(out, "Updating it to the Publr Cloud runs", .{});
+        move.step("updating");
         exporter = try moved_to_cloud(config, folder);
-        try out.print("done\n", .{});
     }
 
-    try client.event(.{
-        .stage = "packing",
-    });
-    phase(page, "packing");
-    try progress(out, "Packing the site", .{});
+    move.step("packing");
     try site_data.export_to(config, exporter, folder, exported, .{});
+    _ = try archive.write(config.io, arena, exported, file, .{});
 
-    const made = try archive.write(config.io, arena, exported, file, .{});
+    move.step("uploading");
 
-    try out.print("{d} files\n", .{made.files});
-    phase(page, "uploading");
-
-    const watch: transfer.Watch = if (page) |arriving| .{
-        .context = arriving,
+    const watch: transfer.Watch = .{
+        .context = move,
         .uploading = &told_uploaded,
-    } else .{};
-    const upload = try client.upload(out, file, watch) orelse return 1;
+    };
+    var quiet: std.Io.Writer.Discarding = .init(&.{});
+    const upload = try client.upload(&quiet.writer, file, watch) orelse return 1;
 
-    try client.event(.{
-        .stage = "starting",
-    });
-    phase(page, "going_live");
-    try progress(out, "Starting it on Cloud", .{});
+    move.step("taking_in");
 
     const sent = try std.json.Stringify.valueAlloc(arena, .{
-        .space = options.space,
-        .name = options.name,
-        .slug = options.slug,
         .upload = upload,
+        .project = made.slug,
     }, .{});
-    const answer = try client.call("cloud.deploy_site", sent);
-    const deployed = try client.answered(Deployed, answer) orelse return 1;
+    const deployed = try client.answered(Deployed, try client.call("cloud.deploy_site", sent)) orelse return 1;
 
     try links.write_cloud(config, folder, .{
         .dashboard = options.dashboard,
@@ -415,33 +338,28 @@ fn go(
         .admin = deployed.admin,
         .deployed_at_ms = core.server.now_ms(config.io),
     });
+    move.step("starting");
     try sign_in_folder(init, client, out, deployed);
     // Done once the project answers at its address, as the person will open it.
     answers_at(config, deployed.address);
-    try client.event(.{
-        .stage = "done",
-        .address = deployed.address,
-        .admin = deployed.admin,
-        .project = deployed.id,
-        .project_id = deployed.project_id,
-        .slug = deployed.slug,
-    });
-    try out.print("done\n{s} is live at {s}\nAdmin: {s}\n" ++
-        "This folder is linked to it ({s}).\n", .{
+    move.progress.address = deployed.address;
+    move.progress.admin = deployed.admin;
+    move.ready(admin_link(client, deployed) catch deployed.admin);
+    try out.print("{s} is live at {s}\nAdmin: {s}\nThis folder is linked to it ({s}).\n", .{
         options.name,
         deployed.address,
         deployed.admin,
         links.cloud_name,
     });
 
-    if (page) |arriving| {
-        arriving.progress.address = deployed.address;
-        arriving.progress.admin = admin_link(client, deployed) catch deployed.admin;
-        arriving.progress.phase = "done";
-        arriving.finish(linger_ms);
-    }
-
     return 0;
+}
+
+/// The upload's bytes, told as they go.
+fn told_uploaded(context: *anyopaque, done: u64, size: u64) void {
+    const move: *Move = @ptrCast(@alignCast(context));
+
+    move.bytes(done, size);
 }
 
 /// Until `address` answers its health check, at most `live_wait_ms`; Cloud starts a new
@@ -621,17 +539,6 @@ const Client = struct {
     config: *const Config,
     dashboard: []const u8,
     token: []const u8,
-    /// Where `--progress json` events go; null without it.
-    events: ?*std.Io.Writer = null,
-
-    /// One JSON event line, with `--progress json`.
-    fn event(client: Client, value: anytype) !void {
-        const writer = client.events orelse return;
-
-        try std.json.Stringify.value(value, .{}, writer);
-        try writer.writeAll("\n");
-        try writer.flush();
-    }
 
     /// `POST /api/<plugin>.<verb>` with a JSON body.
     fn call(client: Client, operation: []const u8, payload: []const u8) !transfer.Reply {
@@ -668,12 +575,6 @@ const Client = struct {
             @backingInt(reply.status),
             why,
         });
-        try client.event(.{
-            .stage = "failed",
-            .@"error" = refusal.@"error",
-            .message = why,
-        });
-
         return null;
     }
 
@@ -709,8 +610,8 @@ const Client = struct {
             .token = client.token,
             .path = path,
             .piece_bytes = upload_piece_bytes,
-            .out = client.events orelse out,
-            .json = client.events != null,
+            .out = out,
+            .json = false,
             .watch = watch,
         });
         const Uploaded = struct {

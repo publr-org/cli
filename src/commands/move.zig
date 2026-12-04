@@ -26,6 +26,12 @@ pub const Progress = struct {
     problem: []const u8 = "",
     /// The site's address, once it is known.
     address: []const u8 = "",
+    /// Its admin's address, once it is known.
+    admin: []const u8 = "",
+    /// Up: the Cloud project, once made: its slug, its record's id and the host's id.
+    slug: []const u8 = "",
+    project: []const u8 = "",
+    project_id: []const u8 = "",
     /// Where Done leads: into the admin, signed in (a one-time link).
     enter: []const u8 = "",
 };
