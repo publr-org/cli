@@ -111,12 +111,7 @@ pub const Arriving = struct {
 
         try core.server.start_with(config, &arriving.site, page.publr, &.{ "--plugin", plugin });
 
-        const key = try core.sign_on.public_key_hex(config);
-
-        _ = try core.project.run(config, page.publr, folder, &.{
-            "--as-admin",   "sign_on", "configure",  "--issuer", core.sign_on.issuer,
-            "--public_key", &key,      "--audience", name,
-        });
+        try core.sign_on.configure(config, arriving.site, page.publr);
         _ = try arriving.feed(true);
     }
 

@@ -375,19 +375,7 @@ pub fn set_up(config: *const Config, site: *Site, publr: []const u8, self_path: 
     try server.ensure_port(config, site);
     try server.start(config, site, publr);
 
-    const key = try sign_on.public_key_hex(config);
-
-    _ = try run(config, publr, site.folder, &.{
-        "--as-admin",
-        "sign_on",
-        "configure",
-        "--issuer",
-        sign_on.issuer,
-        "--public_key",
-        &key,
-        "--audience",
-        site.name,
-    });
+    try sign_on.configure(config, site.*, publr);
     try helper.ensure(config, self_path);
 }
 

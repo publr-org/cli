@@ -16,9 +16,76 @@ const Config = config_module.Config;
 const Site = sites_module.Site;
 
 pub const key_name = "sign-on.key";
-pub const helper_port: u16 = 8789;
-pub const issuer = "http://127.0.0.1:8789";
 const lifetime_ms: i64 = 60 * std.time.ms_per_s;
+
+/// The helpers' ports: one per config, worked out from its folder, so a config's sites only
+/// ever reach their own config's helper (a test's config never answers for yours). Above the
+/// sites' ports (`sites.first_port` .. `last_port`).
+const helper_ports_first: u16 = 9100;
+const helper_ports_count: u16 = 900;
+
+/// The port this config's helper listens on.
+pub fn helper_port(config: *const Config) u16 {
+    std.debug.assert(config.root.len > 0);
+    comptime std.debug.assert(helper_ports_first > sites_module.last_port);
+
+    const hash = std.hash.Wyhash.hash(0, config.root);
+
+    return helper_ports_first + @as(u16, @intCast(hash % helper_ports_count));
+}
+
+/// The issuer this config's sites trust: its helper's address.
+pub fn issuer(config: *const Config) ![]const u8 {
+    return std.fmt.allocPrint(config.arena, "http://127.0.0.1:{d}", .{helper_port(config)});
+}
+
+/// `site` trusts this config's helper, signing with this config's key, under its own name: set
+/// again when it trusts another local helper or another name (a test's config, a copied
+/// folder, a site from before helpers had a port per config). An issuer that is not a local
+/// helper (a Cloud dashboard) is left alone.
+pub fn trust(config: *const Config, site: Site, publr: []const u8) !void {
+    std.debug.assert(publr.len > 0);
+    std.debug.assert(site.folder.len > 0);
+
+    const project = @import("project.zig");
+    const text = try project.run(config, publr, site.folder, &.{ "--as-admin", "sign_on", "status" });
+    const Status = struct {
+        issuer: []const u8 = "",
+        audience: []const u8 = "",
+    };
+    const status = try std.json.parseFromSliceLeaky(Status, config.arena, text, .{
+        .ignore_unknown_fields = true,
+    });
+    const own = try issuer(config);
+    const local = status.issuer.len == 0 or std.mem.startsWith(u8, status.issuer, "http://127.0.0.1:");
+    const same = std.mem.eql(u8, status.issuer, own) and std.mem.eql(u8, status.audience, site.name);
+
+    if (!local or same) {
+        return;
+    }
+
+    try configure(config, site, publr);
+}
+
+/// `site` set to trust this config's helper and key, under its name.
+pub fn configure(config: *const Config, site: Site, publr: []const u8) !void {
+    std.debug.assert(publr.len > 0);
+
+    const project = @import("project.zig");
+    const key = try public_key_hex(config);
+
+    _ = try project.run(config, publr, site.folder, &.{
+        "--as-admin",
+        "sign_on",
+        "configure",
+        "--issuer",
+        try issuer(config),
+        "--public_key",
+        &key,
+        "--audience",
+        site.name,
+    });
+}
 
 pub fn seed(config: *const Config) ![Ed25519.KeyPair.seed_length]u8 {
     std.debug.assert(config.root.len > 0);

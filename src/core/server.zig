@@ -164,6 +164,13 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
             site.local.port,
         });
     }
+
+    // It trusts this config's helper: a copied folder, or a site another config set up, is
+    // set again, so an ended session signs in again instead of reaching a helper that does
+    // not know it.
+    @import("sign_on.zig").trust(config, site.*, publr) catch |err| {
+        std.log.warn("{s}: its sign-on helper: {t}", .{ site.name, err });
+    };
 }
 
 /// How many times a site whose port was taken as it started gets another.

@@ -1,8 +1,10 @@
-//! The helper: the issuer every local site trusts, at `http://127.0.0.1:8789`. A site whose
-//! admin session ran out sends the browser to `/sign-on?project=<name>&return=<path>`; the
-//! helper starts the site if it is stopped and sends the browser back with a fresh signed
-//! link. It runs in the background, started by any command that needs it, and answers only
-//! this computer. `GET /about` tells it apart from anything else holding the port.
+//! The helper: the issuer a config's local sites trust, on that config's own port
+//! (`sign_on.helper_port`). A site whose admin session ran out sends the browser to
+//! `/sign-on?project=<name>&return=<path>`; the helper starts the site if it is stopped and
+//! sends the browser back with a fresh signed link. It runs in the background, started by any
+//! command that needs it, and answers only this computer. `GET /about` says it is one, for
+//! which config and from which binary, so a helper of another config or a rebuilt binary's
+//! old one is never taken for this one.
 
 const std = @import("std");
 const config_module = @import("config.zig");
@@ -14,24 +16,74 @@ const versions = @import("versions.zig");
 const Config = config_module.Config;
 
 pub const log_name = "helper.log";
-pub const about = "publr-cli helper\n";
+/// The first line of `/about`; the config's folder and the binary follow, a line each.
+pub const about_head = "publr-cli helper";
 const request_bytes_max: u32 = 8192;
+const about_bytes_max: u32 = 4096;
+/// How long a helper being replaced may take to let its port go, and a new one to answer.
+const wait_ms_max: u32 = 5000;
 
-/// Running, or started now with `self_path helper`. Refused while another program holds the
-/// port.
+/// What a helper says of itself.
+const About = struct {
+    root: []const u8,
+    /// Its binary and when that file was last written, as it started.
+    binary: []const u8,
+    built_ns: i96,
+};
+
+/// This config's helper running, or started now with `self_path helper`: one left by a binary
+/// written since (a rebuild) is replaced. Refused while another program, or the helper of
+/// another config, holds the port.
 pub fn ensure(config: *const Config, self_path: []const u8) !void {
     std.debug.assert(self_path.len > 0);
 
-    if (server.listening(config.io, sign_on.helper_port)) {
-        if (ours(config)) {
+    const port = sign_on.helper_port(config);
+
+    if (server.listening(config.io, port)) {
+        const running = about_of(config) orelse {
+            std.debug.print("publr: another program holds 127.0.0.1:{d}; " ++
+                "signed-in links need it free\n", .{port});
+            return;
+        };
+
+        if (!std.mem.eql(u8, running.root, config.root)) {
+            std.debug.print("publr: 127.0.0.1:{d} is the sign-in helper of another config " ++
+                "({s}); this one ({s}) needs it free\n", .{ port, running.root, config.root });
             return;
         }
 
-        std.debug.print("publr: another program holds 127.0.0.1:{d}; " ++
-            "signed-in links need it free\n", .{sign_on.helper_port});
-        return;
+        if (!stale(config, running)) {
+            return;
+        }
+
+        try quit(config, port);
     }
 
+    try start(config, self_path, port);
+}
+
+/// Its binary was written again after it started, or is gone: it runs old code.
+fn stale(config: *const Config, running: About) bool {
+    const stat = std.Io.Dir.cwd().statFile(config.io, running.binary, .{}) catch return true;
+
+    return stat.mtime.nanoseconds != running.built_ns;
+}
+
+/// The helper on `port` asked to stop, and its port let go.
+fn quit(config: *const Config, port: u16) !void {
+    const address = try sign_on.issuer(config);
+    var body: std.Io.Writer.Allocating = .init(config.arena);
+
+    versions.get(config.io, try std.fmt.allocPrint(config.arena, "{s}/quit", .{address}), &body.writer) catch {};
+
+    var waited: u32 = 0;
+
+    while (waited < wait_ms_max and server.listening(config.io, port)) : (waited += 100) {
+        try std.Io.sleep(config.io, .fromMilliseconds(100), .awake);
+    }
+}
+
+fn start(config: *const Config, self_path: []const u8, port: u16) !void {
     const log_path = try config.path(&.{log_name});
     const log = try std.Io.Dir.cwd().createFile(config.io, log_path, .{});
     defer log.close(config.io);
@@ -50,22 +102,52 @@ pub fn ensure(config: *const Config, self_path: []const u8) !void {
 
     var waited: u32 = 0;
 
-    while (waited < 5000 and !server.listening(config.io, sign_on.helper_port)) : (waited += 100) {
+    while (waited < wait_ms_max and !server.listening(config.io, port)) : (waited += 100) {
         try std.Io.sleep(config.io, .fromMilliseconds(100), .awake);
     }
 }
 
-fn ours(config: *const Config) bool {
+/// What the helper on this config's port says of itself, or null when it is no helper.
+fn about_of(config: *const Config) ?About {
     var body: std.Io.Writer.Allocating = .init(config.arena);
+    const address = sign_on.issuer(config) catch return null;
+    const url = std.fmt.allocPrint(config.arena, "{s}/about", .{address}) catch return null;
 
-    versions.get(config.io, sign_on.issuer ++ "/about", &body.writer) catch return false;
+    versions.get(config.io, url, &body.writer) catch return null;
 
-    return std.mem.eql(u8, body.written(), about);
+    var lines = std.mem.splitScalar(u8, body.written(), '\n');
+
+    if (!std.mem.eql(u8, lines.next() orelse "", about_head)) {
+        return null;
+    }
+
+    const root = lines.next() orelse return null;
+    const binary = lines.next() orelse return null;
+    const built = std.fmt.parseInt(i96, lines.next() orelse "", 10) catch return null;
+
+    return .{
+        .root = root,
+        .binary = binary,
+        .built_ns = built,
+    };
 }
 
-/// In the foreground: `publr helper`.
+/// In the foreground: `publr helper`, on its config's port, until asked to quit.
 pub fn serve(init: std.process.Init) !void {
-    const address = try std.Io.net.IpAddress.parse("127.0.0.1", sign_on.helper_port);
+    var setup_arena: std.heap.ArenaAllocator = .init(init.gpa);
+    defer setup_arena.deinit();
+
+    const setup = setup_arena.allocator();
+    const config = try Config.load(init.io, setup, init.environ_map);
+    const binary = try std.process.executablePathAlloc(init.io, setup);
+    const stat = try std.Io.Dir.cwd().statFile(init.io, binary, .{});
+    const about = try std.fmt.allocPrint(setup, "{s}\n{s}\n{s}\n{d}\n", .{
+        about_head,
+        config.root,
+        binary,
+        stat.mtime.nanoseconds,
+    });
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", sign_on.helper_port(&config));
     var listener = try address.listen(init.io, .{
         .reuse_address = true,
     });
@@ -81,17 +163,25 @@ pub fn serve(init: std.process.Init) !void {
         var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
         defer arena_state.deinit();
 
-        answer(init, arena_state.allocator(), stream) catch |err| switch (err) {
+        const done = answer(init, arena_state.allocator(), stream, about) catch |err| switch (err) {
             // Asking whether the helper is up: a connection and nothing sent.
-            error.EndOfStream => {},
-            else => std.debug.print("publr helper: {t}\n", .{err}),
+            error.EndOfStream => false,
+            else => blk: {
+                std.debug.print("publr helper: {t}\n", .{err});
+                break :blk false;
+            },
         };
+
+        if (done) {
+            return;
+        }
     }
 }
 
-fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.Stream) !void {
+/// One request answered; true when it asked the helper to quit.
+fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.Stream, about: []const u8) !bool {
     var in_buffer: [request_bytes_max]u8 = undefined;
-    var out_buffer: [1024]u8 = undefined;
+    var out_buffer: [about_bytes_max]u8 = undefined;
     var reader = stream.reader(init.io, &in_buffer);
     var writer = stream.writer(init.io, &out_buffer);
     const line = try reader.interface.takeDelimiterExclusive('\n');
@@ -103,10 +193,12 @@ fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.S
 
     std.debug.assert(target.len <= request_bytes_max);
 
-    if (get and std.mem.eql(u8, target, "/about")) {
+    if (get and (std.mem.eql(u8, target, "/about") or std.mem.eql(u8, target, "/quit"))) {
         try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" ++
             "Content-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ about.len, about });
-        return out.flush();
+        try out.flush();
+
+        return std.mem.eql(u8, target, "/quit");
     }
 
     const location = if (get) try where(init, arena, target) else null;
@@ -122,6 +214,8 @@ fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.S
     }
 
     try out.flush();
+
+    return false;
 }
 
 /// `/sign-on?project=<name>&return=<path>`: the site's signed link, the site started first.
