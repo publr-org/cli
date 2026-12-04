@@ -12,7 +12,7 @@ const remote = @import("remote.zig");
 /// (`publr/src/model/device.zig`).
 const request_lifetime_ms: i64 = 10 * std.time.ms_per_min;
 /// What a device may do, as Publr names it: each gives what the last did and more.
-const scopes = [_][]const u8{ "read", "write", "production", "publish", "admin" };
+const scopes = [_][]const u8{ "read", "write", "production", "publish" };
 
 pub const Started = struct {
     device_code: []const u8,
@@ -57,7 +57,7 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8
     const command = args[0];
     const options = parse(args[1..]) orelse {
         std.debug.print(
-            "usage: publr login <address> [--name <name>] [--scope read|write|production|publish|admin] " ++
+            "usage: publr login <address> [--name <name>] [--scope read|write|production|publish] " ++
                 "[--no-browser] [--claim <code>] [--sign-on <token>]\n" ++
                 "       publr logout [<address>]\n" ++
                 "       publr whoami [<address>]\n",
@@ -136,7 +136,7 @@ fn login(init: std.process.Init, out: *std.Io.Writer, options: Options) !u8 {
     };
 
     if (!known_scope(options.scope)) {
-        return usage("--scope is read, write, production, publish or admin");
+        return usage("--scope is read, write, production or publish");
     }
 
     const name = options.name orelse try default_name(arena);
