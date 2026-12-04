@@ -211,7 +211,10 @@ fn deploy(
     folder: []const u8,
     options: Options,
 ) !u8 {
-    if (!try address_free(client, out, options.slug)) {
+    // Its own project still arriving (a deploy that did not finish): the site goes into it.
+    const unfinished = try arriving_project(client, options.slug);
+
+    if (unfinished == null and !try address_free(client, out, options.slug)) {
         return 1;
     }
 
@@ -220,7 +223,7 @@ fn deploy(
         .name = options.name,
         .update_first = options.update_first,
     });
-    const code = go(init, client, out, publr, folder, &move, options) catch |err| {
+    const code = go(init, client, out, publr, folder, &move, unfinished, options) catch |err| {
         move.fail(@errorName(err));
         return err;
     };
@@ -249,20 +252,26 @@ fn go(
     publr: []const u8,
     folder: []const u8,
     move: *Move,
+    unfinished: ?Made,
     options: Options,
 ) !u8 {
     const config = client.config;
     const arena = config.arena;
 
-    // The project first, at the address asked for: taken now, its page up from here on.
-    const asked = try std.json.Stringify.valueAlloc(arena, .{
-        .space = options.space,
-        .name = options.name,
-        .slug = options.slug,
-        .exact = true,
-        .arriving = true,
-    }, .{});
-    const made = try client.answered(Made, try client.call("cloud.create_project", asked)) orelse return 1;
+    // The project first, at the address asked for: taken now, its page up from here on. One
+    // left arriving by a deploy that did not finish takes the site instead; its page's token
+    // went with that deploy, so this one is told here only.
+    const made = unfinished orelse made: {
+        const asked = try std.json.Stringify.valueAlloc(arena, .{
+            .space = options.space,
+            .name = options.name,
+            .slug = options.slug,
+            .exact = true,
+            .arriving = true,
+        }, .{});
+
+        break :made try client.answered(Made, try client.call("cloud.create_project", asked)) orelse return 1;
+    };
 
     move.progress.slug = made.slug;
     move.progress.project = made.id;
@@ -430,6 +439,42 @@ fn sign_in_folder(init: std.process.Init, client: Client, out: *std.Io.Writer, d
             deployed.address,
         });
     }
+}
+
+/// The caller's own project at `slug` when it is still arriving: made by a deploy that did not
+/// finish. Null for any other (free, someone else's, or one with its site).
+fn arriving_project(client: Client, slug: []const u8) !?Made {
+    const answer = client.call("cloud.spaces", "{}") catch return null;
+
+    if (answer.status != .ok) {
+        return null;
+    }
+
+    const Listing = struct {
+        spaces: []const struct {
+            projects: []const struct {
+                id: []const u8 = "",
+                slug: []const u8 = "",
+                project_id: []const u8 = "",
+                address: []const u8 = "",
+                state: []const u8 = "",
+            } = &.{},
+        } = &.{},
+    };
+    const listing = api.result(Listing, client.config.arena, answer.body) catch return null;
+
+    for (listing.spaces) |space| for (space.projects) |project| {
+        if (std.mem.eql(u8, project.slug, slug) and std.mem.eql(u8, project.state, "arriving")) {
+            return .{
+                .id = project.id,
+                .slug = project.slug,
+                .project_id = project.project_id,
+                .address = project.address,
+            };
+        }
+    };
+
+    return null;
 }
 
 fn address_free(client: Client, out: *std.Io.Writer, slug: []const u8) !bool {
