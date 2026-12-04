@@ -165,12 +165,40 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
         });
     }
 
+    // Arriving, the folder has no database yet: nothing to trust anyone with until it does.
+    if (arriving_in(more)) {
+        return;
+    }
+
     // It trusts this config's helper: a copied folder, or a site another config set up, is
     // set again, so an ended session signs in again instead of reaching a helper that does
     // not know it.
     @import("sign_on.zig").trust(config, site.*, publr) catch |err| {
         std.log.warn("{s}: its sign-on helper: {t}", .{ site.name, err });
     };
+}
+
+fn arriving_in(more: []const []const u8) bool {
+    for (more) |word| {
+        if (std.mem.eql(u8, word, "--arriving")) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// Whether `publr` can serve a site that is still arriving (`serve --arriving`, Publr's
+/// arrival page): asked of its own help, since older releases have no such page.
+pub fn can_arrive(config: *const Config, publr: []const u8) bool {
+    std.debug.assert(publr.len > 0);
+
+    const result = std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "serve", "--help" },
+    }) catch return false;
+
+    return std.mem.indexOf(u8, result.stdout, "--arriving") != null or
+        std.mem.indexOf(u8, result.stderr, "--arriving") != null;
 }
 
 /// How many times a site whose port was taken as it started gets another.
@@ -239,6 +267,11 @@ fn serve(config: *const Config, site: *Site, publr: []const u8, more: []const []
         }
 
         answered = answered or listening(config.io, site.local.port);
+
+        // An arriving server has no database, so it writes no marker: listening is up.
+        if (answered and arriving_in(more)) {
+            return .up;
+        }
 
         if (!answered and waited >= start_wait_ms) {
             std.debug.print("publr: {s} did not start; see {s}\n", .{ site.name, log });

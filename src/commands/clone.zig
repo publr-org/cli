@@ -15,11 +15,15 @@ const links = core.links;
 const site_data = core.site_data;
 const transfer = core.transfer;
 const versions = core.versions;
-const Arriving = @import("clone/arriving.zig").Arriving;
+const move_module = @import("move.zig");
+const Move = move_module.Move;
+
+/// How long the site may take to open once it is in, before the command leaves it to it.
+const site_wait_ms: u32 = 60_000;
 
 pub const usage =
     \\usage: publr clone <address or project> [<folder>] [--media all|none] [--size]
-    \\                   [--port <n>] [--no-open] [--no-serve]
+    \\                   [--port <n>] [--no-open] [--no-serve] [--progress terminal|json]
     \\
 ;
 
@@ -35,6 +39,8 @@ const Asked = struct {
     port: ?u16 = null,
     open: bool = true,
     serve: bool = true,
+    /// `--progress json`: one JSON line per change on stdout, nothing else there.
+    output: move_module.Output = .terminal,
 };
 
 fn parse(args: []const []const u8) ?Asked {
@@ -63,6 +69,9 @@ fn parse(args: []const []const u8) ?Asked {
             asked.open = false;
         } else if (std.mem.eql(u8, arg, "--no-serve")) {
             asked.serve = false;
+        } else if (std.mem.eql(u8, arg, "--progress") and index + 1 < args.len) {
+            index += 1;
+            asked.output = std.meta.stringToEnum(move_module.Output, args[index]) orelse return null;
         } else if (std.mem.startsWith(u8, arg, "-")) {
             return null;
         } else if (asked.given.len == 0) {
@@ -116,48 +125,58 @@ pub fn run(
     // The folder it goes in, made on a computer with no projects yet.
     if (std.fs.path.dirname(folder)) |parent| try std.Io.Dir.cwd().createDirPath(config.io, parent);
 
-    // Weighed before the page is drawn: its choice and its bar's parts come from this.
-    const size = try transfer.size_of(config.io, config.arena, syncing) orelse transfer.Size{};
     const port = asked.port orelse try core.ports.choose(config, &try core.Sites.find(config));
-    var arriving: Arriving = undefined;
-
-    try arriving.open(config, publr, release, site.email, port, "cloning", .{
+    // With `--progress json`, stdout carries the progress alone; what people read goes nowhere.
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    const said: *std.Io.Writer = if (asked.output == .json) &discard.writer else out;
+    var move = Move.begin(config, out, asked.output, .{
+        .direction = "down",
         .name = name,
-        .folder = shown_folder(folder),
-        .phase = "packing",
-        .media = asked.media,
-        .database_bytes = size.database_bytes,
-        .media_files = size.media_files,
-        .media_bytes = size.media_bytes,
-        .apps_bytes = size.apps_bytes,
-        .plugins_bytes = size.plugins_bytes,
+        .address = site.address,
     });
 
-    const page = try arriving.link();
+    try std.Io.Dir.cwd().createDirPath(config.io, folder);
 
-    try out.print("Bringing {s} into {s}. Follow it at {s}\n", .{ site.address, folder, page });
-    try out.flush();
+    // The folder's own server first, arriving: its admin shows the clone until the site is
+    // in, then is the site, on the same address. A release without it shows no page.
+    var local = try core.sites.load(config, folder, std.fs.path.dirname(folder) orelse folder);
 
-    if (asked.open and init.environ_map.get("PUBLR_NO_BROWSER") == null) {
-        core.login.open_browser(init, page);
+    local.local.email = site.email;
+    local.local.port = port;
+    local.local.created_ms = core.server.now_ms(config.io);
+    try core.sites.save(config, local);
+
+    const arriving = asked.serve and core.server.can_arrive(config, publr);
+
+    if (arriving) {
+        const page = try core.server.admin_url(config.arena, local);
+
+        try said.print("Bringing {s} into {s}. Follow it at {s}\n", .{ site.address, folder, page });
+        try said.flush();
+        move.target = .{
+            .file = folder,
+        };
+        move.tell(true);
+        try core.server.start_with(config, &local, publr, &.{"--arriving"});
+
+        if (asked.open and init.environ_map.get("PUBLR_NO_BROWSER") == null) {
+            core.login.open_browser(init, page);
+        }
+    } else {
+        try said.print("Bringing {s} into {s}.\n", .{ site.address, folder });
+        try said.flush();
+        move.tell(true);
     }
 
     const media = asked.media;
-
-    const latest = bring_down(config, out, syncing, publr, folder, media, &arriving) catch |err| {
+    const latest = bring_down(config, syncing, publr, folder, media, &move) catch |err| {
         const why = stopped_because(err);
 
         std.debug.print("publr clone: {s}\n", .{why});
-        failed(&arriving, why);
-        std.Io.Dir.cwd().deleteTree(config.io, folder) catch |removing| {
-            std.log.warn("removing {s}: {t}", .{ folder, removing });
-        };
+        give_up(config, &move, &local, folder, why);
         return 1;
     } orelse {
-        failed(&arriving, "the site could not be packed; the command said why");
-        std.Io.Dir.cwd().deleteTree(config.io, folder) catch |removing| {
-            std.log.warn("removing {s}: {t}", .{ folder, removing });
-        };
+        give_up(config, &move, &local, folder, "the site could not be packed; the command said why");
         return 1;
     };
 
@@ -169,65 +188,72 @@ pub fn run(
         .media = media,
     });
 
-    // Without a server to install `media_origin` into, placeholders stand in for the media.
+    // Nothing serves it: placeholders stand in for the media it did not bring.
     if (!media and !asked.serve) {
-        arriving.progress.phase = "placeholders";
-        _ = try arriving.feed(true);
-
         const written = try site_data.write_placeholders(config, publr, folder);
 
-        arriving.progress.placeholders = written;
-        try out.print("Placeholders stand in for {d} media files; push never sends them.\n", .{written});
+        try said.print("Placeholders stand in for {d} media files; push never sends them.\n", .{written});
     }
 
-    // The page hears the site is coming before this server stops answering, then waits for
-    // the site's own server on the same address.
-    arriving.progress.phase = "starting";
-    _ = try arriving.feed(true);
-    try std.Io.sleep(config.io, .fromMilliseconds(1200), .awake);
-    arriving.close();
-
-    try out.print("Cloned {s} into {s}. Send it up as a branch: publr push\n", .{ site.address, folder });
+    try said.print("Cloned {s} into {s}. Send it up as a branch: publr push\n", .{ site.address, folder });
 
     if (!asked.serve) {
+        move.ready("");
         return 0;
     }
 
-    const code = try serve(config, out, folder, site.email, port, self_path);
+    move.step("starting");
 
-    // The copy loads its media from the site it copies; placeholders stand in only when that
-    // cannot be set up (a Publr without `media.base`, the marketplace out of reach).
+    const code = try serve(config, said, folder, site.email, port, self_path, arriving);
+    // Into the admin, signed in as the account that cloned it: the page goes there.
+    const listed = try core.sites.load(config, folder, std.fs.path.dirname(folder) orelse folder);
+    const enter = core.sign_on.link(config, listed, "/admin") catch "";
+
+    move.ready(enter);
+
+    // The arriving server opens the site and serves it: done once the site answers.
+    if (arriving) {
+        var waited_ms: u32 = 0;
+
+        while (!core.server.running(config.io, listed) and waited_ms < site_wait_ms) {
+            try std.Io.sleep(config.io, .fromMilliseconds(200), .awake);
+            waited_ms += 200;
+        }
+    }
+
+    if (!arriving and asked.open and enter.len > 0 and init.environ_map.get("PUBLR_NO_BROWSER") == null) {
+        core.login.open_browser(init, enter);
+    }
+
+    // The copy loads its media from the site it copies, through `media_origin`, whose install
+    // is the running site's queued work; placeholders stand in when that cannot be set up (a
+    // Publr without `media.base`, the marketplace out of reach).
     if (!media) {
         if (site_data.media_from(config, publr, folder, site.address)) {
-            try out.print("Media loads from {s}: none came down.\n", .{site.address});
+            try said.print("Media loads from {s}: none came down.\n", .{site.address});
         } else {
             const written = try site_data.write_placeholders(config, publr, folder);
 
-            try out.print("Placeholders stand in for {d} media files; push never sends them.\n", .{written});
+            try said.print("Placeholders stand in for {d} media files; push never sends them.\n", .{written});
         }
     }
 
     return code;
 }
 
-/// The page says why the clone stopped, a moment before its server goes.
-fn failed(arriving: *Arriving, why: []const u8) void {
-    arriving.progress.phase = "failed";
-    arriving.progress.problem = why;
-    _ = arriving.feed(true) catch "";
-    std.Io.sleep(arriving.config.io, .fromSeconds(3), .awake) catch {
+/// The clone stopped: the page says why a moment before its server goes, and the folder
+/// goes with it.
+fn give_up(config: *Config, move: *Move, local: *core.Site, folder: []const u8, why: []const u8) void {
+    move.fail(why);
+    std.Io.sleep(config.io, .fromSeconds(3), .awake) catch {
         std.log.debug("clone: the page was not given its moment", .{});
     };
-    arriving.close();
-}
-
-/// The folder as the page names it: its last two names (`Publr/shop`), enough to know it.
-fn shown_folder(folder: []const u8) []const u8 {
-    const trimmed = std.mem.trimEnd(u8, folder, "/");
-    const last = std.mem.lastIndexOfScalar(u8, trimmed, '/') orelse return trimmed;
-    const before = std.mem.lastIndexOfScalar(u8, trimmed[0..last], '/') orelse return trimmed;
-
-    return trimmed[before + 1 ..];
+    core.server.stop(config, local) catch |err| {
+        std.log.warn("clone: stopping the page: {t}", .{err});
+    };
+    std.Io.Dir.cwd().deleteTree(config.io, folder) catch |removing| {
+        std.log.warn("removing {s}: {t}", .{ folder, removing });
+    };
 }
 
 /// The clone as a site of this computer's: listed, signed in as the account that cloned it
@@ -239,6 +265,7 @@ fn serve(
     email: []const u8,
     port: u16,
     self_path: []const u8,
+    arriving: bool,
 ) !u8 {
     const parent = std.fs.path.dirname(folder) orelse folder;
     var listed = false;
@@ -257,7 +284,18 @@ fn serve(
     site.local.port = port;
     site.local.created_ms = core.server.now_ms(config.io);
     try core.sites.save(config, site);
-    try core.project.set_up(config, &site, try versions.binary_for(config, site), self_path);
+
+    const publr = try versions.binary_for(config, site);
+
+    // Arriving, its server is up already and becomes the site once told it is in; only the
+    // way to sign in is set up here.
+    if (arriving) {
+        try core.sign_on.configure(config, site, publr);
+        try core.helper.ensure(config, self_path);
+    } else {
+        try core.project.set_up(config, &site, publr, self_path);
+    }
+
     try out.print("  site   {s}\n  admin  {s}\n", .{
         try core.server.site_url(config.arena, site),
         try core.server.admin_url(config.arena, site),
@@ -271,47 +309,44 @@ fn serve(
 /// why, when the site did not pack.
 fn bring_down(
     config: *const Config,
-    out: *std.Io.Writer,
     site: credentials.Site,
     publr: []const u8,
     folder: []const u8,
     media: bool,
-    arriving: *Arriving,
+    move: *Move,
 ) !?i64 {
     const arena = config.arena;
     const cwd = std.Io.Dir.cwd();
     const asked = if (media) "{}" else "{\"media\":\"none\"}";
     const watch: transfer.Watch = .{
-        .context = arriving,
+        .context = move,
         .packing = packing,
         .downloading = downloading,
     };
-    const made = try transfer.prepared(config.io, arena, site, asked, out, watch) orelse return null;
+    // How far it is told through `move`; what the transfer would print of it goes nowhere.
+    var quiet: std.Io.Writer.Discarding = .init(&.{});
+    const made = try transfer.prepared(config.io, arena, site, asked, &quiet.writer, watch) orelse return null;
     const download = try std.fmt.allocPrint(arena, "{s}{s}", .{ folder, archive.extension });
 
     defer cwd.deleteFile(config.io, download) catch |err| {
         std.log.debug("removing {s}: {t}", .{ download, err });
     };
 
-    arriving.progress.phase = "downloading";
-    arriving.progress.total_bytes = made.bytes;
-    _ = try arriving.feed(true);
-    try transfer.fetch(config.io, site, made.bytes, download, out, watch);
+    move.step("downloading");
+    move.bytes(0, made.bytes);
+    try transfer.fetch(config.io, site, made.bytes, download, &quiet.writer, watch);
 
     const exported = try site_data.scratch_beside(config, folder, "clone");
     defer cwd.deleteTree(config.io, exported) catch |err| {
         std.log.warn("removing {s}: {t}", .{ exported, err });
     };
 
-    arriving.progress.phase = "unpacking";
-    _ = try arriving.feed(true);
+    move.step("unpacking");
 
     const manifest = try archive.read(config.io, arena, download, exported);
     const base = try std.fs.path.join(arena, &.{ folder, site_data.base_dir });
 
-    try out.print("Taking it in...\n", .{});
-    try out.flush();
-    try import_watched(config, publr, folder, exported, arriving);
+    try import_watched(config, publr, folder, exported, move);
     try site_data.import_from(config, publr, base, exported, .{
         .media = false,
     });
@@ -321,19 +356,16 @@ fn bring_down(
 }
 
 fn packing(context: *anyopaque, through: u32) void {
-    const arriving: *Arriving = @ptrCast(@alignCast(context));
+    const move: *Move = @ptrCast(@alignCast(context));
 
-    arriving.progress.packed_through = through;
-    _ = arriving.feed(false) catch "";
+    // In ten-thousandths of the way: told as bytes of a whole.
+    move.bytes(through, 10_000);
 }
 
 fn downloading(context: *anyopaque, done_bytes: u64, total_bytes: u64) void {
-    const arriving: *Arriving = @ptrCast(@alignCast(context));
+    const move: *Move = @ptrCast(@alignCast(context));
 
-    arriving.progress.phase = "downloading";
-    arriving.progress.done_bytes = done_bytes;
-    arriving.progress.total_bytes = total_bytes;
-    _ = arriving.feed(false) catch "";
+    move.bytes(done_bytes, total_bytes);
 }
 
 /// The import run beside, the page told how much of the site the folder holds as it grows.
@@ -342,7 +374,7 @@ fn import_watched(
     publr: []const u8,
     folder: []const u8,
     exported: []const u8,
-    arriving: *Arriving,
+    move: *Move,
 ) !void {
     const Import = struct {
         config: Config,
@@ -371,16 +403,16 @@ fn import_watched(
         .folder = folder,
         .exported = exported,
     };
+    // What the folder will hold, about: what came down, unpacked.
+    const weight = @max(1, bytes_in(config, exported));
     const thread = try std.Thread.spawn(.{}, Import.run, .{&import});
 
     while (!import.done.load(.acquire)) {
-        arriving.progress.unpacked_bytes = bytes_in(config, folder);
-        _ = arriving.feed(false) catch "";
+        move.bytes(@min(bytes_in(config, folder), weight), weight);
         try std.Io.sleep(config.io, .fromMilliseconds(200), .awake);
     }
 
     thread.join();
-    arriving.progress.unpacked_bytes = bytes_in(config, folder);
 
     if (import.failure) |err| {
         return err;
@@ -448,7 +480,6 @@ fn stopped_because(err: anyerror) []const u8 {
         error.ConnectionRefused => "the site did not answer. Is it running?",
         error.ShortDownload, error.DownloadRefused => "the download broke off. Try again.",
         error.PublrFailed => "Publr could not take the site in; it said why above.",
-        error.PageClosed => "the page closed before anything was chosen.",
         else => @errorName(err),
     };
 }
