@@ -78,7 +78,7 @@ const usage =
     \\    versions use <version> <name>...|--all
     \\
     \\  publr login <address>      this computer signed in to a Publr site, approved there
-    \\                             --name, --scope read|write|production|publish,
+    \\                             --name, --scope read|write|production|publish|admin,
     \\                             --no-browser, --claim <code>, --sign-on <token>
     \\  publr logout [<address>]   signed out there, and forgotten here
     \\  publr whoami [<address>]   who this computer is there, and what it may do
