@@ -63,7 +63,9 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    shows the definition) and edited in the admin. No plugin and no code for that. Only
    when code must come with the type (operations on it, hooks, rules beyond its fields'
    validation) does a plugin declare it, as a `publr.record.define` in its one
-   `publr.plugin.define` registration. Never a table of your own.
+   `publr.plugin.define` registration. The site's own settings (name, phone, opening
+   hours) are a settings type made the same way (`"kind":"settings"`). Never a table of
+   your own.
    Prices are `money` fields, pictures `media`, links to other records `reference`; a
    shop's currencies come from the `currencies` plugin (`publr plugin install --name
    currencies`). Categories, tags and any shared list records are filed under are a
@@ -76,7 +78,8 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    doc comments), built with `publr plugin build` after `publr plugin check --dir
    plugins/<name>` passes. An operation is `<plugin>.<verb>`; one an app's visitors call
    says `.untrusted_callers = true`, and the app's pages reach it at
-   `<mount>/_actions/app.<plugin>.<verb>`.
+   `<mount>/_actions/app.<plugin>.<verb>` (there is no `_api` address). An app reaches
+   every plugin unless its `app.zon` lists `.plugins` to fence it in.
 5. **Only core can make it possible.** A missing capability or extension point, never a
    missing feature of your project. Name the gap to the person, then follow
    [references/core-changes.md](references/core-changes.md).
