@@ -58,19 +58,28 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    `publr plugin install --name <name>` for each plugin it answers (its requirements come
    with it). Each answers at once with an id; `publr job answer --id <id>` reads what
    landed, `waiting` until it does. Use what they bring; build only what none of them gives.
-2. **It is content.** A content type, a field, a settings type: declared in a plugin (a
-   `publr.record.define` in its one `publr.plugin.define` registration) and
-   edited in the admin. Never a table of your own.
-   Categories, tags and any shared list records are filed under are a **taxonomy**
-   (`publr taxonomy create`; in a plugin `publr.taxonomy.define`), never a text field. Read
-   the `hints` a command answers: each names an API that fits a field better.
+2. **It is content.** A content type, a field, a settings type: made with
+   `publr content_type create --definition '<json>'` (`publr content_type create --help`
+   shows the definition) and edited in the admin. No plugin and no code for that. Only
+   when code must come with the type (operations on it, hooks, rules beyond its fields'
+   validation) does a plugin declare it, as a `publr.record.define` in its one
+   `publr.plugin.define` registration. The site's own settings (name, phone, opening
+   hours) are a settings type made the same way (`"kind":"settings"`). Never a table of
+   your own.
+   Prices are `money` fields, pictures `media`, links to other records `reference`; a
+   shop's currencies come from the `currencies` plugin (`publr plugin install --name
+   currencies`). Categories, tags and any shared list records are filed under are a
+   **taxonomy** (`publr taxonomy create`; in a plugin `publr.taxonomy.define`), never a
+   text field. Read the `hints` a command answers: each names an API that fits a field
+   better.
 3. **It is a page.** A template in an app, a dynamic island for what is per visitor. A new
    frontend is a new app in the same project.
 4. **It is behaviour.** An operation in a plugin (`publr.operation.define`, its words in
    doc comments), built with `publr plugin build` after `publr plugin check --dir
    plugins/<name>` passes. An operation is `<plugin>.<verb>`; one an app's visitors call
    says `.untrusted_callers = true`, and the app's pages reach it at
-   `<mount>/_actions/app.<plugin>.<verb>`.
+   `<mount>/_actions/app.<plugin>.<verb>` (there is no `_api` address). An app reaches
+   every plugin unless its `app.zon` lists `.plugins` to fence it in.
 5. **Only core can make it possible.** A missing capability or extension point, never a
    missing feature of your project. Name the gap to the person, then follow
    [references/core-changes.md](references/core-changes.md).
