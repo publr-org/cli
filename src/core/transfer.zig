@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const credentials = @import("credentials.zig");
+const gate = @import("gate.zig");
 const remote = @import("remote.zig");
 
 pub const size_route = "/api/sites/size";
@@ -72,10 +73,8 @@ pub fn get(io: std.Io, arena: std.mem.Allocator, site: credentials.Site, route: 
             .url = url,
         },
         .keep_alive = false,
-        .extra_headers = &.{.{
-            .name = "Authorization",
-            .value = try std.fmt.allocPrint(arena, "Bearer {s}", .{site.token}),
-        }},
+        .redirect_behavior = .unhandled,
+        .extra_headers = try gate.headers(arena, site.proxy, site.token),
         .response_writer = &body.writer,
     });
 
@@ -187,6 +186,7 @@ pub fn prepared(
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, pack_route }),
         .payload = asked,
         .token = site.token,
+        .proxy = site.proxy,
     });
 
     if (reply.status != .accepted) {
@@ -317,6 +317,8 @@ fn fetch_piece(
 pub const Upload = struct {
     url: []const u8,
     token: []const u8,
+    /// The site's proxy's ID token, when it is behind one (`gate.zig`).
+    proxy: ?[]const u8 = null,
     path: []const u8,
     /// How much is read and sent between two progress reports.
     piece_bytes: u32,
@@ -467,7 +469,7 @@ fn post_part(
     };
     defer client.deinit();
 
-    const bearer = try std.fmt.allocPrint(arena, "Bearer {s}", .{upload.token});
+    const authorization = try gate.headers(arena, upload.proxy, upload.token);
     var request = try client.request(.POST, try std.Uri.parse(url), .{
         .keep_alive = false,
         .redirect_behavior = .unhandled,
@@ -476,10 +478,7 @@ fn post_part(
                 .override = "application/gzip",
             },
         },
-        .extra_headers = &.{.{
-            .name = "Authorization",
-            .value = bearer,
-        }},
+        .extra_headers = authorization,
     });
     defer request.deinit();
 
@@ -557,7 +556,7 @@ pub fn send(io: std.Io, arena: std.mem.Allocator, upload: Upload) !Reply {
     };
     defer client.deinit();
 
-    const bearer = try std.fmt.allocPrint(arena, "Bearer {s}", .{upload.token});
+    const authorization = try gate.headers(arena, upload.proxy, upload.token);
     var request = try client.request(.POST, try std.Uri.parse(upload.url), .{
         .keep_alive = false,
         .redirect_behavior = .unhandled,
@@ -566,10 +565,7 @@ pub fn send(io: std.Io, arena: std.mem.Allocator, upload: Upload) !Reply {
                 .override = "application/gzip",
             },
         },
-        .extra_headers = &.{.{
-            .name = "Authorization",
-            .value = bearer,
-        }},
+        .extra_headers = authorization,
     });
     defer request.deinit();
 

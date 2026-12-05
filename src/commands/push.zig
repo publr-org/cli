@@ -199,6 +199,7 @@ fn send_part(
             part,
         }),
         .token = linked.site.token,
+        .proxy = linked.site.proxy,
         .path = path,
         .piece_bytes = upload_piece_bytes,
         .out = out,

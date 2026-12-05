@@ -80,6 +80,11 @@ pub const SignIn = struct {
         std.debug.assert(sign_in.name.len > 0);
 
         const arena = init.arena.allocator();
+
+        if (!try login.through_proxy(init, null, address)) {
+            return error.Refused;
+        }
+
         const body = try std.json.Stringify.valueAlloc(arena, .{
             .name = sign_in.name,
             .scope = "publish",

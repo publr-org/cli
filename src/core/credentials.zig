@@ -5,6 +5,7 @@
 //! never riding on the person's own sign-in.
 const std = @import("std");
 const config_module = @import("config.zig");
+const gate = @import("gate.zig");
 
 pub const file_name = "credentials";
 pub const tools_file_name = "tool-credentials";
@@ -17,6 +18,9 @@ pub const Site = struct {
     token: []const u8,
     email: []const u8 = "",
     scope: []const u8 = "",
+    /// For this run only, never kept here: the ID token the site's Google proxy takes
+    /// (`gate.zig`), when it has one.
+    proxy: ?[]const u8 = null,
 };
 
 /// Whose devices: the person's own (the command, Desktop), or agents' tools (`publr mcp`).
@@ -167,15 +171,32 @@ pub fn find_of(init: std.process.Init, holder: Holder, address: ?[]const u8) !?S
     const wanted = if (address) |text|
         try normalize(init.arena.allocator(), text) orelse return null
     else
-        return if (sites.len == 1) sites[0] else null;
+        return if (sites.len == 1) try with_proxy(init, sites[0]) else null;
 
     for (sites) |site| {
         if (std.mem.eql(u8, site.address, wanted)) {
-            return site;
+            return try with_proxy(init, site);
         }
     }
 
     return null;
+}
+
+/// The site with its proxy's token for this run, when it is behind one.
+fn with_proxy(init: std.process.Init, site: Site) !Site {
+    std.debug.assert(site.address.len > 0);
+    std.debug.assert(site.proxy == null);
+
+    var ready = site;
+
+    // Google no longer renewing it (signed out, removed) leaves none: the proxy then sends
+    // the request to its sign-in, and the command says to sign in again.
+    ready.proxy = gate.bearer(gate.where_of(init), site.address) catch |err| switch (err) {
+        error.Refused => null,
+        else => return err,
+    };
+
+    return ready;
 }
 
 /// Keeps `site`, replacing what was kept for its address.
@@ -237,10 +258,20 @@ fn save(init: std.process.Init, holder: Holder, sites: []const Site) !void {
 
     const arena = init.arena.allocator();
     const path = try path_of(init, holder) orelse return error.NoHome;
+    var stored: std.ArrayList(Site) = .empty;
+
+    for (sites) |site| {
+        var kept = site;
+
+        kept.proxy = null;
+        try stored.append(arena, kept);
+    }
+
     const text = try std.json.Stringify.valueAlloc(arena, File{
-        .sites = sites,
+        .sites = stored.items,
     }, .{
         .whitespace = .indent_2,
+        .emit_null_optional_fields = false,
     });
     const cwd = std.Io.Dir.cwd();
 

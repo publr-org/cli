@@ -119,7 +119,7 @@ fn signed_in(
     try out.flush();
     login.open_browser(init, page);
 
-    const code = try code_from(init.io, arena, &listener, state);
+    const code = try code_from(init.io, arena, &listener, state, "Publr Cloud");
     const form = try std.fmt.allocPrint(arena, "grant_type=authorization_code&code={s}" ++
         "&code_verifier={s}&client_id={s}&redirect_uri={f}", .{
         code,
@@ -132,13 +132,16 @@ fn signed_in(
 }
 
 /// The code the browser comes back with, once; the person's no or a wrong state refuses.
-fn code_from(
+/// `place` names what they signed in to, on the page the browser lands on.
+pub fn code_from(
     io: std.Io,
     arena: std.mem.Allocator,
     listener: *std.Io.net.Server,
     state: []const u8,
+    place: []const u8,
 ) ![]const u8 {
     std.debug.assert(state.len > 0);
+    std.debug.assert(place.len > 0);
 
     var tries: u32 = 0;
 
@@ -165,8 +168,9 @@ fn code_from(
         }
 
         const found = try callback_of(arena, target["/callback?".len..], state);
+        const signed = try std.fmt.allocPrint(arena, "Signed in to {s}", .{place});
         const body = try std.fmt.allocPrint(arena, back_page, if (found != null)
-            .{ "Signed in to Publr Cloud", "You can close this tab and go back to the terminal." }
+            .{ signed, "You can close this tab and go back to the terminal." }
         else
             .{ "Sign-in cancelled", "Nothing was signed in. You can close this tab." });
 

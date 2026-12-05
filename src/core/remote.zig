@@ -4,6 +4,7 @@
 //! whoever asks. `login.zig` gets the token.
 const std = @import("std");
 const credentials = @import("credentials.zig");
+const gate = @import("gate.zig");
 
 pub const route = "/api/cli";
 
@@ -139,7 +140,14 @@ fn send(
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ target, route }),
         .payload = payload,
         .token = site.token,
+        .proxy = site.proxy,
     });
+
+    if (reply.status.class() == .redirect) {
+        std.debug.print("publr: {s} is behind a sign-in this computer is not through; " ++
+            "run \"publr login {s}\"\n", .{ target, site.address });
+        return null;
+    }
 
     if (reply.status == .unauthorized) {
         std.debug.print("publr: {s} no longer accepts this device; run \"publr login {s}\"\n", .{
@@ -163,55 +171,110 @@ pub const Post = struct {
     url: []const u8,
     payload: []const u8,
     token: ?[]const u8 = null,
+    /// The site's proxy's ID token, when it is behind one (`gate.zig`).
+    proxy: ?[]const u8 = null,
 };
 pub const Reply = struct {
     status: std.http.Status,
     body: []const u8,
 };
 
-/// A JSON body posted to `url`, with a device's token when there is one.
+/// A JSON body posted to `url`, with a device's token when there is one and the proxy's when
+/// the site is behind one. A redirect is answered as it is, never followed: one to a sign-in
+/// page means the request did not get through.
 pub fn post(io: std.Io, arena: std.mem.Allocator, request: Post) !Reply {
     std.debug.assert(request.url.len > 0);
     std.debug.assert(request.payload.len > 0);
 
-    var body: std.Io.Writer.Allocating = .init(arena);
     var client: std.http.Client = .{
         .allocator = arena,
         .io = io,
     };
     defer client.deinit();
 
-    const bearer = if (request.token) |token|
-        try std.fmt.allocPrint(arena, "Bearer {s}", .{token})
-    else
-        "";
-    const authorization: []const std.http.Header = if (request.token != null)
-        &.{.{
-            .name = "Authorization",
-            .value = bearer,
-        }}
-    else
-        &.{};
-    const result = try client.fetch(.{
-        .location = .{
-            .url = request.url,
-        },
-        .method = .POST,
-        .payload = request.payload,
+    const uri = try std.Uri.parse(request.url);
+    const authorization = try gate.headers(arena, request.proxy, request.token);
+    var sent = try client.request(.POST, uri, .{
+        .connection = try connected(&client, uri),
         .keep_alive = false,
+        .redirect_behavior = .unhandled,
         .headers = .{
             .content_type = .{
                 .override = "application/json",
             },
+            .accept_encoding = .omit,
         },
         .extra_headers = authorization,
-        .response_writer = &body.writer,
     });
+    defer sent.deinit();
+
+    sent.transfer_encoding = .{
+        .content_length = request.payload.len,
+    };
+
+    var body_writer = try sent.sendBodyUnflushed(&.{});
+
+    try body_writer.writer.writeAll(request.payload);
+    try body_writer.end();
+    try sent.connection.?.flush();
+
+    var response = try sent.receiveHead(&.{});
+    var body: std.Io.Writer.Allocating = .init(arena);
+
+    _ = response.reader(&.{}).streamRemaining(&body.writer) catch |err| switch (err) {
+        error.ReadFailed => return response.bodyErr().?,
+        else => |other| return other,
+    };
 
     return .{
-        .status = result.status,
+        .status = response.head.status,
         .body = body.written(),
     };
+}
+
+/// How long a request waits for the site to take its connection. A network that drops it
+/// silently would otherwise hold the command until the system gives up (75 seconds on macOS),
+/// while a person waits on a sign-in they already approved.
+pub const connect_timeout_s: i64 = 10;
+
+/// A connection to the URL's host, given up on after `connect_timeout_s`: `fetch` takes no
+/// timeout, `connectTcpOptions` does.
+fn connected(client: *std.http.Client, uri: std.Uri) !*std.http.Client.Connection {
+    std.debug.assert(connect_timeout_s > 0);
+
+    const Protocol = std.http.Client.Protocol;
+    const protocol = Protocol.fromUri(uri) orelse return error.UnsupportedUriScheme;
+    var host_buffer: [std.Io.net.HostName.max_len]u8 = undefined;
+    const host = try std.Io.net.HostName.fromUri(uri, &host_buffer);
+    const port: u16 = uri.port orelse switch (protocol) {
+        .plain => 80,
+        .tls => 443,
+    };
+
+    std.debug.assert(port > 0);
+
+    // What `request` does before it connects by itself: the system's certificates, once.
+    if (protocol == .tls and client.now == null) {
+        const now = std.Io.Clock.real.now(client.io);
+
+        client.ca_bundle.rescan(client.allocator, client.io, now) catch |err| switch (err) {
+            error.Canceled => |canceled| return canceled,
+            else => return error.CertificateBundleLoadFailure,
+        };
+        client.now = now;
+    }
+
+    return client.connectTcpOptions(.{
+        .host = host,
+        .port = port,
+        .protocol = protocol,
+        .timeout = .{
+            .duration = .{
+                .raw = .fromSeconds(connect_timeout_s),
+                .clock = .awake,
+            },
+        },
+    });
 }
 
 /// The address to use for `address`. An `https://` one whose port answers plain HTTP (a

@@ -6,6 +6,8 @@ const std = @import("std");
 const api = @import("publr_api");
 const builtin = @import("builtin");
 const credentials = @import("credentials.zig");
+const gate = @import("gate.zig");
+const google = @import("google.zig");
 const remote = @import("remote.zig");
 
 /// How long a request waits for its person, as Publr's device sign-in keeps it
@@ -139,6 +141,10 @@ fn login(init: std.process.Init, out: *std.Io.Writer, options: Options) !u8 {
         return usage("--scope is read, write, production or publish");
     }
 
+    if (!try through_proxy(init, out, address)) {
+        return 1;
+    }
+
     const name = options.name orelse try default_name(arena);
     const claimed = if (options.sign_on) |token|
         try redeemed(init, address, token, name, options.scope)
@@ -161,6 +167,37 @@ fn login(init: std.process.Init, out: *std.Io.Writer, options: Options) !u8 {
     try out.print("✓ {s} · {s} · {s}\n", .{ who.email, address, scope });
 
     return 0;
+}
+
+/// Signed in to the proxy in front of the site, when there is one: Google's sign-in in the
+/// browser unless a sign-in kept here still works. False, having said why, when the site is
+/// behind a sign-in the command cannot go through.
+pub fn through_proxy(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8) !bool {
+    std.debug.assert(address.len > 0);
+
+    const arena = init.arena.allocator();
+    const need = try gate.needed(init.io, arena, address);
+
+    switch (need) {
+        .none => return true,
+        .other => |host| {
+            std.debug.print("publr: {s} is behind a sign-in at {s}; the publr command goes " ++
+                "through Google's only\n", .{ address, host });
+            return false;
+        },
+        .google => {},
+    }
+
+    const kept = gate.bearer(gate.where_of(init), address) catch |err| switch (err) {
+        error.Refused => null,
+        else => return err,
+    };
+
+    if (kept == null) {
+        try google.sign_in(init, out, address);
+    }
+
+    return true;
 }
 
 /// The token a request its person approved (or a code offered from the admin) gives; null,
@@ -305,6 +342,7 @@ fn logout(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8
         .url = url,
         .payload = body,
         .token = site.token,
+        .proxy = site.proxy,
     };
 
     if (remote.post(init.io, arena, revoke)) |reply| {
@@ -318,6 +356,7 @@ fn logout(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8
     }
 
     _ = try credentials.remove(init, site.address);
+    _ = try gate.remove(gate.where_of(init), site.address);
     try out.print("Signed out of {s}\n", .{site.address});
 
     return 0;
@@ -367,11 +406,22 @@ pub fn call(
 
     const arena = init.arena.allocator();
     const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ address, path });
+    const proxy = gate.bearer(gate.where_of(init), address) catch |err| switch (err) {
+        error.Refused => null,
+        else => return err,
+    };
     const reply = try remote.post(init.io, arena, .{
         .url = url,
         .payload = body,
         .token = token,
+        .proxy = proxy,
     });
+
+    if (reply.status.class() == .redirect) {
+        std.debug.print("publr: {s} is behind a sign-in this computer is not through; " ++
+            "run \"publr login {s}\"\n", .{ address, address });
+        return error.Refused;
+    }
 
     if (reply.status != .ok) {
         const refused = api.refusal(arena, reply.body);
