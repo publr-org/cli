@@ -12,6 +12,8 @@ const Config = config_module.Config;
 
 pub const database = "data/publr.db";
 pub const base_dir = ".publr/base";
+/// The site as pulled, waiting to merge into a folder's work not yet sent.
+pub const pulled_dir = ".publr/pulled";
 pub const placeholders_list = ".publr/placeholders";
 const state_bytes_max: u32 = 256 << 20;
 const list_bytes_max: u32 = 64 << 20;
@@ -270,15 +272,16 @@ pub fn keep_only_database(io: std.Io, arena: std.mem.Allocator, base: []const u8
     }
 }
 
-/// `folder` and its base pinned to `version`: the pin is this computer's, so both carry it
-/// alike and it never reads as the folder's own work. A folder the site gave no `publr.zon`
-/// gets one holding only the pin.
+/// `folder`, its base and the site pulled beside it pinned to `version`: the pin is this
+/// computer's, so all carry it alike and it never reads as the folder's own work. A folder
+/// the site gave no `publr.zon` gets one holding only the pin.
 pub fn pin(config: *const Config, folder: []const u8, version: []const u8) !void {
     std.debug.assert(version.len > 0);
 
     const base = try std.fs.path.join(config.arena, &.{ folder, base_dir });
+    const pulled = try std.fs.path.join(config.arena, &.{ folder, pulled_dir });
 
-    for ([_][]const u8{ folder, base }) |each| {
+    for ([_][]const u8{ folder, base, pulled }) |each| {
         const exists = blk: {
             std.Io.Dir.cwd().access(config.io, each, .{}) catch break :blk false;
             break :blk true;

@@ -1,7 +1,10 @@
 //! `publr pull`: the site brought down again into the folder linked to it, only what changed:
 //! the database when the site moved past what the folder took, and of the media only the
-//! files the folder does not hold the same. It never touches the folder's own work: a folder
-//! with changes not pushed, or pushed and still waiting for review, is left as it is.
+//! files the folder does not hold the same. It never loses the folder's own work: with
+//! changes not pushed, the site as it is now is put beside it (`.publr/pulled/`) and the
+//! folder's own Publr merges it in three ways against the folder's base (`merge pull`), what
+//! both changed waiting on the folder's own admin to be settled; work pushed and still
+//! waiting for review is left as it is.
 //! `--check` only says where the folder is, as JSON, for Publr Desktop; it also moves the
 //! folder's release pin when the site runs another release.
 
@@ -19,6 +22,10 @@ const versions = core.versions;
 
 const download_name = ".publr/pull" ++ archive.extension;
 const incoming_dir = ".publr/incoming";
+/// Where the site as pulled waits to merge into work not yet sent; its review in the
+/// folder's own admin.
+pub const pulled_dir = site_data.pulled_dir;
+const pulled_review = "/admin/merge/pulled";
 const previous_dir = ".publr/previous";
 const media_dir = "data/media";
 const installed_dir = "data/plugins";
@@ -54,6 +61,10 @@ pub const Where = struct {
     site: []const u8,
     /// While waiting: the page where a person reviews and merges the branch.
     review: []const u8 = "",
+    /// The site's changes, pulled into work not yet sent, wait to be settled in the folder's
+    /// own admin, on the page `settle`.
+    settling: bool = false,
+    settle: []const u8 = "",
 };
 
 /// A linked folder, its Publr and the site it is linked to.
@@ -170,9 +181,14 @@ pub fn run(
         return 0;
     }
 
-    if (where.unsent) {
-        std.debug.print("publr pull: this folder has changes not on the site yet; push them first\n", .{});
+    if (where.settling) {
+        std.debug.print("publr pull: the site's last changes wait to be settled on this " ++
+            "folder's admin first: {s}\n", .{where.settle});
         return own_work;
+    }
+
+    if (where.unsent and where.behind) {
+        return merge_down(config, &linked, out);
     }
 
     if (where.waiting) {
@@ -180,7 +196,7 @@ pub fn run(
         return own_work;
     }
 
-    if (!where.behind and !where.changes) {
+    if (!where.behind and (!where.changes or where.unsent)) {
         try out.print("Up to date with {s}\n", .{linked.link.site});
         return 0;
     }
@@ -189,7 +205,7 @@ pub fn run(
         return serving;
     }
 
-    const brought = try bring_down(config, linked, out) orelse return 1;
+    const brought = try bring_down(config, linked, out, .replace) orelse return 1;
 
     linked.link.pulled = brought.latest_change;
     linked.link.pushed = "";
@@ -268,6 +284,7 @@ fn where_of(config: *const Config, linked: Linked) !?Where {
     const unsent = own.len > 0 and !std.mem.eql(u8, own, linked.link.pushed);
     const pushed = own.len > 0 and !unsent;
     const review = if (pushed) try review_of(config, linked.site, linked.link.branch) else null;
+    const settle = try settling_page(config, linked.folder);
     const waiting = review != null and !try merged(config, linked.site, linked.link.branch, linked.link.pulled);
 
     return .{
@@ -281,7 +298,33 @@ fn where_of(config: *const Config, linked: Linked) !?Where {
         .branch = linked.link.branch,
         .site = linked.link.site,
         .review = if (waiting) review.? else "",
+        .settling = settle != null,
+        .settle = settle orelse "",
     };
+}
+
+/// The page of the folder's own admin where the site's changes, pulled into work not yet
+/// sent, are settled; null when none wait.
+pub fn settling_page(config: *const Config, folder: []const u8) !?[]const u8 {
+    std.debug.assert(folder.len > 0);
+
+    const pulled = try std.fs.path.join(config.arena, &.{ folder, pulled_dir });
+
+    std.Io.Dir.cwd().access(config.io, pulled, .{}) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+
+    const site = try core.sites.load(config, folder, folder);
+
+    if (site.local.port == 0) {
+        return pulled_review;
+    }
+
+    return try std.fmt.allocPrint(config.arena, "{s}{s}", .{
+        try core.server.admin_origin(config.arena, site),
+        pulled_review,
+    });
 }
 
 /// Where the site's branch is reviewed, when the site has it (empty when it names no page);
@@ -409,9 +452,12 @@ fn bring_media(config: *const Config, linked: Linked, out: *std.Io.Writer) !?u64
     return made.bytes;
 }
 
-/// The site packed without what the folder holds the same and put in place, in the folder
-/// and as its base; null, having said why, when it was not.
-fn bring_down(config: *const Config, linked: Linked, out: *std.Io.Writer) !?Brought {
+/// How a pulled site comes in: in place of the folder's, or beside it to merge.
+const Into = enum { replace, merge };
+
+/// The site packed without what the folder holds the same and taken in (`take_in`); null,
+/// having said why, when it was not.
+fn bring_down(config: *const Config, linked: Linked, out: *std.Io.Writer, into: Into) !?Brought {
     const arena = config.arena;
     const cwd = std.Io.Dir.cwd();
     // A copy that loads its media from the site brings none.
@@ -435,21 +481,112 @@ fn bring_down(config: *const Config, linked: Linked, out: *std.Io.Writer) !?Brou
     const manifest = try archive.read(config.io, arena, download, exported);
     const publr = versions.chosen_for_all(config) orelse try versions.kept(config, made.publr);
 
-    try apply(config, publr, linked.folder, exported);
-
-    const base = try std.fs.path.join(arena, &.{ linked.folder, site_data.base_dir });
-
-    try cwd.deleteTree(config.io, base);
-    try site_data.import_from(config, publr, base, exported, .{
-        .media = false,
-    });
-    try site_data.keep_only_database(config.io, arena, base);
+    try take_in(config, publr, linked.folder, exported, into);
     try site_data.pin(config, linked.folder, made.publr);
 
     return .{
         .latest_change = manifest.latest_change,
         .bytes = made.bytes,
     };
+}
+
+/// The pulled site in `exported` taken into `folder`: in place of the folder's own and as its
+/// base (`replace`), or, for work not yet sent, beside it in `.publr/pulled/` for the
+/// folder's Publr to merge in (`merge`), which moves the base itself.
+fn take_in(
+    config: *const Config,
+    publr: []const u8,
+    folder: []const u8,
+    exported: []const u8,
+    into: Into,
+) !void {
+    std.debug.assert(exported.len > 0);
+
+    const cwd = std.Io.Dir.cwd();
+
+    if (into == .merge) {
+        const pulled = try std.fs.path.join(config.arena, &.{ folder, pulled_dir });
+
+        try cwd.deleteTree(config.io, pulled);
+        try site_data.import_from(config, publr, pulled, exported, .{});
+        return;
+    }
+
+    try apply(config, publr, folder, exported);
+
+    const base = try std.fs.path.join(config.arena, &.{ folder, site_data.base_dir });
+
+    try cwd.deleteTree(config.io, base);
+    try site_data.import_from(config, publr, base, exported, .{
+        .media = false,
+    });
+    try site_data.keep_only_database(config.io, config.arena, base);
+}
+
+/// What the folder's Publr says of a merge of what was pulled (`merge pull`).
+const Merged = struct {
+    state: []const u8,
+    merged: u32,
+    conflicts: u32,
+    review: []const u8 = "",
+};
+
+/// The site's changes merged into the folder's work not yet sent, three ways against its
+/// base: what merges cleanly is written, what both changed waits on the folder's own admin,
+/// whose server starts to show it. The folder's work stays either way.
+fn merge_down(config: *const Config, linked: *Linked, out: *std.Io.Writer) !u8 {
+    std.debug.assert(linked.folder.len > 0);
+
+    if (serving_here(config, linked.folder)) {
+        return serving;
+    }
+
+    const brought = try bring_down(config, linked.*, out, .merge) orelse return 1;
+    const pulled = try std.fs.path.join(config.arena, &.{ linked.folder, pulled_dir });
+    const words = [_][]const u8{ "--as-admin", "merge", "pull" };
+    const text = core.project.run(config, linked.publr, linked.folder, &words) catch |err| {
+        std.Io.Dir.cwd().deleteTree(config.io, pulled) catch |removing| {
+            std.log.warn("removing {s}: {t}", .{ pulled, removing });
+        };
+        return err;
+    };
+    const said = try std.json.parseFromSliceLeaky(Merged, config.arena, text, .{
+        .ignore_unknown_fields = true,
+    });
+
+    linked.link.pulled = brought.latest_change;
+    try links.write_clone(config, linked.folder, linked.link);
+
+    const noun = if (said.merged == 1) "change" else "changes";
+
+    if (said.conflicts == 0 and std.mem.eql(u8, said.state, "taken")) {
+        try out.print("Pulled {s}: {d} {s} merged into this folder's work, which is kept\n", .{
+            linked.link.site,
+            said.merged,
+            noun,
+        });
+        return 0;
+    }
+
+    if (std.mem.eql(u8, said.state, "held")) {
+        try out.print("Pulled {s}: a plugin keeping this folder's history holds the merge " ++
+            "for later\n", .{linked.link.site});
+        return 0;
+    }
+
+    var site = try core.sites.load(config, linked.folder, linked.folder);
+
+    try core.server.start(config, &site, linked.publr);
+    try out.print("Pulled {s}: {d} {s} merged into this folder's work, which is kept;\n" ++
+        "  {d} changed here and there too: settle them on this folder's admin\n  {s}\n", .{
+        linked.link.site,
+        said.merged,
+        noun,
+        said.conflicts,
+        (try settling_page(config, linked.folder)) orelse pulled_review,
+    });
+
+    return 0;
 }
 
 /// The media files the folder holds, by key and the hash its database gives them: a pull

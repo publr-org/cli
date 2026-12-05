@@ -61,6 +61,14 @@ pub fn run(
     var code: u8 = 0;
     var linked = try pulling.linked_here(init, config, &code) orelse return code;
 
+    // Its base moves once what was pulled is all in: until then a push would carry the site's
+    // own changes as the folder's.
+    if (try pulling.settling_page(config, linked.folder)) |page| {
+        std.debug.print("publr push: the site's last changes wait to be settled on this " ++
+            "folder's admin first: {s}\n", .{page});
+        return pulling.own_work;
+    }
+
     if (!try takes_branches(config, linked)) {
         std.debug.print("publr push: this Publr is too old for branches: update it\n" ++
             "  Update the Publr the site runs, then push again.\n", .{});
