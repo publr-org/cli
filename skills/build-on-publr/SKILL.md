@@ -33,15 +33,22 @@ templates read at runtime, never compiled). It is never a modified core.
      address (what to open in a browser). If none runs, `publr start` runs it in the
      background (`publr open` opens its admin, signed in). While it runs, every other command
      from this folder goes to it: no address or flag needed.
+   - **Every session is a branch**, here and elsewhere: never change the live site. First
+     `publr --as-admin branch create --name "<the task>"` (it answers `name`, `address`: the
+     preview, and `review`), then `publr --as-admin branch locate --name <name>` for its
+     `folder`: every file you write (`apps/`, `plugins/`, `publr.zon`) goes there. Run each
+     command from the site's folder with `--env <name>` first (`publr --env <name> --as-admin
+     record list`, `publr --env <name> plugin build --name <plugin>`). When done, end with the
+     `review` link and what changed; `publr open <review>` opens it for the person, signed in.
+     They merge it in one click.
    - Elsewhere (a server, Publr Cloud): a folder set up from the site's Overview is signed
      in and names it in `.publr/site`. Any other: `publr login <address>` prints a link its
      owner approves in that Publr's admin; then `publr --site <address> <command>`. Never
      ask for a password or a token.
    - To build on a site elsewhere (Publr Cloud or another server), work in a copy of it:
      `publr clone <address>` brings it down into a folder of its own, you work there, and
-     `publr push` sends the work up as a branch for review. When done, give the person the
-     review link `push` prints. Change the live site only when they ask, adding
-     `--production` to that call.
+     `publr push` sends the work up as a branch for review (the folder is the branch: make
+     none in it). When done, give the person the review link `push` prints.
 4. **Plan before code.** Say what the people running the site will see in the admin and
    what visitors will see. Agree it with the person you work for.
 
@@ -115,4 +122,5 @@ say yes, `publr report --send <file>`, and give them the report id it answers.
   denied and changes nothing.
 - [ ] `publr plugin check --dir plugins/<name>` passes for every plugin.
 - [ ] The admin and the pages match what was agreed, checked in a browser.
+- [ ] The work is in a branch, and your last message gives its review link.
 - [ ] What waits for the person (permissions, drafts to publish, a branch to merge) is listed for them.

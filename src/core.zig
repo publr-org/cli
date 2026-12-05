@@ -25,6 +25,7 @@ pub const compat = @import("core/compat.zig");
 pub const upgrade = @import("core/upgrade.zig");
 pub const rename = @import("core/rename.zig");
 pub const ports = @import("core/ports.zig");
+pub const router = @import("core/router.zig");
 
 pub const Config = config.Config;
 pub const Site = sites.Site;

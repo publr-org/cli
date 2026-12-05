@@ -100,10 +100,12 @@ const build_help =
     \\A sandboxed plugin's source built by the compiler this command carries, against the SDK
     \\of the Publr the site runs, then checked and installed there: added and enabled when it
     \\is new, applied as its next version when it was there. In a site's folder that is the
-    \\site; `publr --site <address> [--env <branch>] plugin build ...` builds for a site
+    \\site, and with `--env <branch>` first that branch (its source in the branch's folder);
+    \\`publr --site <address> [--env <branch>] plugin build ...` builds for a site
     \\elsewhere, against a copy of the release it runs, and sends the module up.
     \\
     \\  --name <name>    the plugin; its source is plugins/<name> in the site's folder
+    \\                   (or the branch's)
     \\  --dir <folder>   the source somewhere else
     \\  --with <x.wasm>  a plugin it builds against that the site does not have (repeat it)
     \\  --out <file>     only build, into that file: nothing is installed
@@ -164,6 +166,39 @@ fn publr_for(
     }
 
     return versions.chosen_for_all(config) orelse try versions.kept(config, try newest_kept(config));
+}
+
+/// The folder of the branch `name` of the site around this folder, as its Publr locates it;
+/// null, said, when there is no site here or no such branch.
+fn branch_folder(
+    init: std.process.Init,
+    config: *const Config,
+    publr: []const u8,
+    around: ?[]const u8,
+    name: []const u8,
+) !?[]const u8 {
+    std.debug.assert(name.len > 0);
+    std.debug.assert(publr.len > 0);
+
+    const site = around orelse {
+        std.debug.print("publr plugin build: --env names a branch of a site: run it in the " ++
+            "site's folder, or name a site elsewhere with --site\n", .{});
+        return null;
+    };
+    const args: []const []const u8 = &.{ "--as-admin", "branch", "locate", "--name", name };
+    const answer = try publr_output(init, config, publr, site, args) orelse return null;
+    const Located = struct {
+        folder: []const u8,
+    };
+    const located = std.json.parseFromSliceLeaky(Located, config.arena, answer, .{
+        .ignore_unknown_fields = true,
+    }) catch {
+        std.debug.print("publr plugin build: `branch locate` answered what this command " ++
+            "does not read; is the site's Publr older than branches?\n", .{});
+        return null;
+    };
+
+    return located.folder;
 }
 
 pub fn parse(arena: std.mem.Allocator, args: []const []const u8) ?Request {
@@ -230,19 +265,26 @@ pub fn run(
         return 2;
     }
 
-    // Where Publr runs: the site's folder, or for a site elsewhere and a build to a file
-    // outside every site, a folder emptied for each build, so no database there poses as a
-    // site of its own.
-    const base = around orelse here;
+    const publr = try publr_for(init, config, address, env, around);
+    // A branch of the site here (`--env`): its source and its install are the branch's
+    // folder's, which the site's Publr runs in as that branch.
+    const branch = if (address == null and env != null)
+        try branch_folder(init, config, publr, around, env.?) orelse return 1
+    else
+        null;
+
+    // Where Publr runs: the site's folder (or its branch's), or for a site elsewhere and a
+    // build to a file outside every site, a folder emptied for each build, so no database
+    // there poses as a site of its own.
+    const base = branch orelse around orelse here;
     const dir = try core.sites.absolute(config, request.dir orelse
         try std.fs.path.join(arena, &.{ base, "plugins", request.name }));
     const work = if (around) |folder|
         try std.fs.path.join(arena, &.{ folder, "data", "builds", request.name })
     else
         try std.fs.path.join(arena, &.{ here, ".publr", "builds", request.name });
-    const publr = try publr_for(init, config, address, env, around);
     const runs_in = if (address == null and around != null)
-        around.?
+        base
     else
         try std.fmt.allocPrint(arena, "{s}.run", .{work});
     const cwd = std.Io.Dir.cwd();

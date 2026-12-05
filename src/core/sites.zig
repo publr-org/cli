@@ -31,6 +31,12 @@ pub const Local = struct {
     /// A Publr this site runs instead of its pinned release (one built from source, say);
     /// empty follows the config's choice, else the pin.
     publr: []const u8 = "",
+    /// Its name under `.localhost` (`http://<host>.localhost`), given once as it first starts
+    /// (`router.claim`); empty until then.
+    host: []const u8 = "",
+    /// Started behind the router on port 80: its addresses carry no port. False when port 80
+    /// could not be had, and it is reached on its own port.
+    routed: bool = false,
 };
 
 pub const Site = struct {

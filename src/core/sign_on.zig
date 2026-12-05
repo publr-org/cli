@@ -225,7 +225,7 @@ fn holds_admin(roles: []const []const u8) bool {
     return false;
 }
 
-/// `http://admin.localhost:<port>/auth/sign-on?token=…&return=<path>`: opened, it signs the
+/// `http://admin.<name>.localhost/auth/sign-on?token=…&return=<path>`: opened, it signs the
 /// admin in and lands on `path` (a page of the site opens on the site's host, toolbar shown).
 pub fn link(config: *const Config, site: Site, back: []const u8) ![]const u8 {
     std.debug.assert(back.len > 0 and back[0] == '/');
