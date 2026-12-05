@@ -22,7 +22,7 @@ const incoming_dir = ".publr/incoming";
 const previous_dir = ".publr/previous";
 const media_dir = "data/media";
 const installed_dir = "data/plugins";
-const list_path = "/api/environments.list";
+const list_path = "/api/branch.list";
 const activity_path = "/api/activity.list";
 const walk_entries_max: u32 = 1 << 24;
 
@@ -304,16 +304,16 @@ fn review_of(config: *const Config, site: credentials.Site, branch: []const u8) 
 
     const Entry = struct {
         name: []const u8,
-        merge: []const u8 = "",
+        review: []const u8 = "",
     };
     const Listed = struct {
-        environments: []const Entry,
+        copies: []const Entry,
     };
     const listed = try api.result(Listed, arena, reply.body);
 
-    for (listed.environments) |entry| {
+    for (listed.copies) |entry| {
         if (std.mem.eql(u8, entry.name, branch)) {
-            return entry.merge;
+            return entry.review;
         }
     }
 

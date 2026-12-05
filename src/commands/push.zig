@@ -1,6 +1,7 @@
 //! `publr push`: the clone in this folder and its base exported by its Publr, archived and
-//! sent up; the plugin that keeps copies makes a branch of them, reviewed and merged there.
-//! Nothing local writes to live.
+//! sent up to its Publr (a Cloud project or a site of your own), which makes a branch of
+//! them, reviewed and merged there. Nothing local writes to live; a Publr from before
+//! branches is told to update before anything is packed.
 
 const std = @import("std");
 const core = @import("../core.zig");
@@ -12,7 +13,8 @@ const links = core.links;
 const site_data = core.site_data;
 const transfer = core.transfer;
 
-const push_route = "/api/environments/push";
+const push_route = "/api/branches/push";
+const list_route = "/api/branch.list";
 const push_dir = ".publr/push";
 const upload_piece_bytes: u32 = 256 << 10;
 
@@ -59,6 +61,12 @@ pub fn run(
     var code: u8 = 0;
     var linked = try pulling.linked_here(init, config, &code) orelse return code;
 
+    if (!try takes_branches(config, linked)) {
+        std.debug.print("publr push: this Publr is too old for branches: update it\n" ++
+            "  Update the Publr the site runs, then push again.\n", .{});
+        return 1;
+    }
+
     try pulling.ensure_base(config, &linked);
     // Its work goes up on the Publr its site runs: the folder follows the site's release, and
     // a server still on the one before starts again on it (its gate backs it up and migrates).
@@ -95,26 +103,26 @@ pub fn run(
     const Pushed = struct {
         name: []const u8,
         address: []const u8 = "",
-        merge: []const u8 = "",
+        review: []const u8 = "",
     };
     const pushed = try std.json.parseFromSliceLeaky(Pushed, arena, answer, .{
         .ignore_unknown_fields = true,
     });
 
     // A site that does not know its admin's address names only the path.
-    const merge = if (std.mem.startsWith(u8, pushed.merge, "/"))
-        try std.fmt.allocPrint(arena, "{s}{s}", .{ linked.site.address, pushed.merge })
+    const review = if (std.mem.startsWith(u8, pushed.review, "/"))
+        try std.fmt.allocPrint(arena, "{s}{s}", .{ linked.site.address, pushed.review })
     else
-        pushed.merge;
+        pushed.review;
 
     linked.link.branch = pushed.name;
     linked.link.pushed = sent;
     try links.write_clone(config, linked.folder, linked.link);
     try out.print("Pushed as the branch {s}\n  Preview  {s}\n" ++
-        "  Merge    {s}  (a person reviews it)\n", .{
+        "  Review   {s}  (a person reviews it and merges it)\n", .{
         pushed.name,
         pushed.address,
-        merge,
+        review,
     });
 
     return 0;
@@ -198,4 +206,19 @@ fn send_part(
     }
 
     return reply.body;
+}
+
+/// Whether the folder's site takes branches: it lists them (`branch.list`); a Publr from
+/// before branches has no such operation.
+fn takes_branches(config: *const Config, linked: pulling.Linked) !bool {
+    const arena = config.arena;
+    const reply = try core.remote.post(config.io, arena, .{
+        .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ linked.sync.address, list_route }),
+        .payload = "{}",
+        .token = linked.site.token,
+    });
+
+    std.debug.assert(@backingInt(reply.status) > 0);
+
+    return reply.status != .not_found;
 }

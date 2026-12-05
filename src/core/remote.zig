@@ -49,7 +49,7 @@ pub fn forward(
     return answer.code;
 }
 
-/// One copy as `environments list` and `open` answer it: what `--env` needs.
+/// One copy as `branch list` and `open` answer it: what `--env` needs.
 pub const Copy = struct {
     name: []const u8,
     aliases: []const []const u8 = &.{},
@@ -57,7 +57,7 @@ pub const Copy = struct {
     current: bool = false,
 };
 pub const Copies = struct {
-    environments: []const Copy,
+    copies: []const Copy,
 };
 
 /// The copy called `name`, by its slug or an alias; null when none is.
@@ -85,22 +85,22 @@ fn copy_address(init: std.process.Init, site: credentials.Site, name: []const u8
     std.debug.assert(name.len > 0);
 
     const arena = init.arena.allocator();
-    const words = [_][]const u8{ "environments", "list" };
+    const words = [_][]const u8{ "branch", "list" };
     const listed = try send(init, site, site.address, &words) orelse return null;
     const parse: std.json.ParseOptions = .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     };
     const parsed = std.json.parseFromSliceLeaky(Copies, arena, listed.out, parse) catch {
-        std.debug.print("publr: {s} keeps no environments or branches here\n{s}", .{
+        std.debug.print("publr: {s} keeps no branches here\n{s}", .{
             site.address,
             listed.err,
         });
         return null;
     };
-    const copy = copy_named(parsed.environments, name) orelse {
+    const copy = copy_named(parsed.copies, name) orelse {
         std.debug.print("publr --env: no environment, branch or alias {s}; " ++
-            "`publr environments list` names them\n", .{name});
+            "`publr branch list` names them\n", .{name});
         return null;
     };
 
@@ -108,7 +108,7 @@ fn copy_address(init: std.process.Init, site: credentials.Site, name: []const u8
         return copy.address;
     }
 
-    const open = [_][]const u8{ "environments", "open", "--name", copy.name };
+    const open = [_][]const u8{ "branch", "open", "--name", copy.name };
     const opened = try send(init, site, site.address, &open) orelse return null;
     const started = std.json.parseFromSliceLeaky(Copy, arena, opened.out, parse) catch null;
 

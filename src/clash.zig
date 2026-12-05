@@ -10,21 +10,22 @@ const main = @import("main.zig");
 /// goes here.
 pub const publr_words = [_][]const u8{
     // Machine commands.
-    "serve",          "build",        "agents",            "agent",         "seed",
-    "clone-pack-run", "queue-run",    "update-run",        "site",          "db",
-    "backups",        "restore",      "check-apps",        "check-plugins",
+    "serve",          "build",     "agents",     "agent",             "seed",
+    "clone-pack-run", "queue-run", "update-run", "site",              "db",
+    "backups",        "restore",   "check-apps", "check-plugins",
     // SDK namespaces.
-    "activity",
-    "ai",             "apps",         "content_type",      "custom_fields", "design",
-    "device",         "errors",       "flow",              "health",        "heartbeat",
-    "http",           "identity",     "internal",          "job",           "media",
-    "mod",            "operation",    "plugin",            "project",       "provider",
-    "rail",           "record",       "removal",           "role",          "secret",
-    "sign_on",        "snapshot",     "status",            "taxonomy",      "term",
-    "trash",          "update",       "user",              "view",          "webhook",
+        "activity",
+    "branch",         "merge",     "ai",         "apps",              "content_type",
+    "custom_fields",  "design",    "device",     "errors",            "flow",
+    "health",         "heartbeat", "http",       "identity",          "internal",
+    "job",            "media",     "mod",        "operation",         "plugin",
+    "project",        "provider",  "rail",       "record",            "removal",
+    "role",           "secret",    "sign_on",    "snapshot",          "status",
+    "taxonomy",       "term",      "trash",      "update",            "user",
+    "view",           "webhook",
     // Compiled-in plugins' namespaces.
-    "hello",          "environments", "deployments",       "merge",         "ai_usage",
-    "languages",      "currencies",   "language_publr_pl", "roles",
+      "hello",      "environments",      "deployments",
+    "ai_usage",       "languages", "currencies", "language_publr_pl", "roles",
 };
 
 fn contains(list: []const []const u8, word: []const u8) bool {
