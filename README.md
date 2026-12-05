@@ -38,12 +38,14 @@ Each local site is at a name of its own, `http://<name>.localhost`, its admin at
 sharing `localhost` filled each other's requests with their cookies. Starting a site starts
 the router (`publr router`, in the background) on port 80, one for the whole computer: it
 reads each request's `Host`, finds the site's port in `routes/<name>` in the computer's cache
-folder (`~/Library/Caches/Publr/routes`, whatever `PUBLR_CACHE_DIR` says, as every config
-shares port 80) and passes the connection there both ways as it is, WebSockets and streams
+folder (`~/Library/Caches/Publr/routes`, or `$PUBLR_CACHE_DIR/routes`, shared by every config
+as port 80 is) and passes the connection there both ways as it is, WebSockets and streams
 included. It answers only this computer. A name is given once and kept; a second site of the
 same name gets `<name>-2`. Where port 80 cannot be had (another program holds it; Linux keeps
 it for root), sites are at their names on their own ports, `http://<name>.localhost:<port>`.
-A site still running at other addresses (started before) is started again at its own.
+A site left running by an older `publr` is routed as it runs, no restart, the next time
+`publr ls` lists it or any site starts; `publr start` on it starts it again at its own
+addresses. Routes of folders deleted or renamed by hand go then too.
 
 ## Building
 

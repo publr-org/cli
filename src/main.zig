@@ -731,6 +731,14 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
         return error.Usage;
     }
 
+    // A site left running by a `publr` from before the router is routed now, and listed at
+    // its own name.
+    if (config.command.len > 0) {
+        _ = core.router.ensure(config, config.command, .some_running) catch |err| {
+            std.log.warn("the router: {t}", .{err});
+        };
+    }
+
     const sites = try Sites.find(config);
 
     if (json) {

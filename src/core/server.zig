@@ -143,7 +143,7 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     try ensure_port(config, site);
     _ = try router.claim(config, site);
 
-    if (config.command.len > 0 and !(router.ensure(config, config.command) catch false)) {
+    if (config.command.len > 0 and !(router.ensure(config, config.command, .always) catch false)) {
         say_no_router(site.*);
     }
 
