@@ -8,15 +8,19 @@
 //! The routes are one file a name in the computer's cache folder (`routes/<name>`: the port
 //! and the folder), shared by every config, so a router started by any `publr` routes the
 //! sites of all of them. A name is given once, to one folder, and kept: a second site of the
-//! same name gets `<name>-2`. Started by any command that starts a site, in the background;
-//! answers only this computer. Where port 80 cannot be had (another program holds it, or the
-//! system keeps it for its administrator), sites are reached at their names on their own
-//! ports instead (`http://<name>.localhost:<port>`), and nothing else changes.
+//! same name gets `<name>-2`. Started by any command that starts a site, and by the list
+//! while a site runs, in the background; answers only this computer. Each time, every running
+//! site without its route (one started by a `publr` from before the router) is given its name
+//! and route as it runs, and routes no site claims any more go. Where port 80 cannot be had
+//! (another program holds it, or the system keeps it for its administrator), sites are reached
+//! at their names on their own ports instead (`http://<name>.localhost:<port>`), and nothing
+//! else changes.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
+const server = @import("server.zig");
 
 const Config = config_module.Config;
 const Site = sites_module.Site;
@@ -43,19 +47,11 @@ const ask_wait_ms: u32 = 500;
 const about_bytes_max: u32 = 4096;
 
 /// Where the routes are: the computer's cache folder for the command (`~/Library/Caches/Publr`
-/// on macOS), whatever `PUBLR_CACHE_DIR` says, as port 80 is one for the whole computer.
+/// on macOS) or `$PUBLR_CACHE_DIR`, shared by every config as port 80 is.
 pub fn folder_of(arena: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
-    const home = environ.get("HOME") orelse return error.NoHome;
+    const cache = try config_module.cache_of(arena, environ);
 
-    std.debug.assert(home.len > 0);
-
-    const cache = switch (builtin.os.tag) {
-        .macos => try std.fs.path.join(arena, &.{ home, "Library", "Caches", "Publr" }),
-        else => if (environ.get("XDG_CACHE_HOME")) |xdg|
-            try std.fs.path.join(arena, &.{ xdg, "publr" })
-        else
-            try std.fs.path.join(arena, &.{ home, ".cache", "publr" }),
-    };
+    std.debug.assert(cache.len > 0);
 
     return std.fs.path.join(arena, &.{ cache, routes_folder });
 }
@@ -283,10 +279,139 @@ fn ask(io: std.Io, path: []const u8, buffer: []u8) ?[]const u8 {
     return text[body_at + 4 ..];
 }
 
+pub const When = enum {
+    /// A site is about to start.
+    always,
+    /// Only while a site of the list runs: listing never starts a router nothing needs.
+    some_running,
+};
+
+/// A router on port 80, and every running site of the list routed behind it, as `start`
+/// routes one: a site started by a `publr` from before the router (or before it had a name)
+/// is given its name (`<name>-2` on a clash) and its route as it runs, no restart. Routes
+/// whose folder no longer claims their name go. False when port 80 cannot be had; running
+/// sites then show their ports.
+pub fn ensure(config: *const Config, self_path: []const u8, when: When) !bool {
+    std.debug.assert(self_path.len > 0);
+
+    const all = try sites_module.Sites.find(config);
+    const running = try config.arena.alloc(bool, all.all.len);
+    var running_count: u32 = 0;
+
+    for (all.all, running) |site, *runs| {
+        runs.* = server.running(config.io, site);
+        running_count += @intFromBool(runs.*);
+    }
+
+    const routed = if (when == .always or running_count > 0)
+        try ensure_up(config, self_path)
+    else
+        false;
+
+    for (all.all, running) |*site, runs| {
+        if (runs) {
+            // One site that cannot be routed keeps its port; the rest are routed still.
+            pick_up(config, site, routed) catch |err| {
+                std.log.warn("routing {s}: {t}", .{ site.name, err });
+            };
+        }
+    }
+
+    sweep(config) catch |err| {
+        std.log.warn("clearing old routes: {t}", .{err});
+    };
+
+    return routed;
+}
+
+/// A running site given its name and its route at its port, unless it has both already.
+fn pick_up(config: *const Config, site: *Site, routed: bool) !void {
+    std.debug.assert(site.local.port > 0);
+
+    const folder = try folder_of(config.arena, config.environ);
+    const route = if (site.local.host.len > 0)
+        read_route(config.io, config.arena, folder, site.local.host)
+    else
+        null;
+    const current = if (route) |found|
+        found.port == site.local.port and std.mem.eql(u8, found.folder, site.folder)
+    else
+        false;
+
+    if (current and site.local.routed == routed) {
+        return;
+    }
+
+    _ = try claim(config, site);
+    site.local.routed = routed;
+    try sites_module.save(config, site.*);
+}
+
+/// Every route whose folder is no longer a site, or whose site has another name now, gone; so
+/// are files there that are no route. Folders deleted or moved by hand leave no names behind.
+fn sweep(config: *const Config) !void {
+    const arena = config.arena;
+    const folder = try folder_of(arena, config.environ);
+    const cwd = std.Io.Dir.cwd();
+    var dir = cwd.openDir(config.io, folder, .{
+        .iterate = true,
+    }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer dir.close(config.io);
+
+    // Under the lock `claim` takes: a name being given is never taken for a stale one.
+    const lock = try dir.createFile(config.io, lock_name, .{
+        .truncate = false,
+        .lock = .exclusive,
+    });
+    defer lock.close(config.io);
+
+    var gone: std.ArrayList([]const u8) = .empty;
+    var iterator = dir.iterate();
+
+    while (try iterator.next(config.io)) |item| {
+        if (item.kind != .file or std.mem.eql(u8, item.name, lock_name)) {
+            continue;
+        }
+
+        if (!claimed(config, folder, item.name)) {
+            try gone.append(arena, try arena.dupe(u8, item.name));
+        }
+    }
+
+    for (gone.items) |name| {
+        dir.deleteFile(config.io, name) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+    }
+}
+
+/// `routes/<label>` reads, and its folder is a site whose name is `label`.
+fn claimed(config: *const Config, folder: []const u8, label: []const u8) bool {
+    std.debug.assert(label.len > 0);
+
+    const route = read_route(config.io, config.arena, folder, label) orelse return false;
+
+    if (!std.fs.path.isAbsolute(route.folder)) {
+        return false;
+    }
+
+    if (!sites_module.is_site(config.io, config.arena, route.folder)) {
+        return false;
+    }
+
+    const site = sites_module.load(config, route.folder, route.folder) catch return true;
+
+    return std.mem.eql(u8, site.local.host, label);
+}
+
 /// A router on port 80, started now with `self_path router` if none answers there. One left by
 /// a binary written since (a rebuild) is replaced. False when port 80 cannot be had: another
 /// program holds it, or the system keeps it from this user; sites then show their ports.
-pub fn ensure(config: *const Config, self_path: []const u8) !bool {
+fn ensure_up(config: *const Config, self_path: []const u8) !bool {
     std.debug.assert(self_path.len > 0);
 
     if (builtin.os.tag == .wasi or builtin.os.tag == .windows) {
@@ -309,11 +434,26 @@ pub fn ensure(config: *const Config, self_path: []const u8) !bool {
     } else if (listening(config.io)) {
         // Another program on port 80.
         return false;
+    } else if (!can_listen(config.io)) {
+        // The system keeps port 80 from this user: known at once, not after a router's wait.
+        return false;
     }
 
     try start(config, self_path);
 
     return up(config.io);
+}
+
+/// Port 80 can be had by this user now: taken and let go at once.
+fn can_listen(io: std.Io) bool {
+    const address = std.Io.net.IpAddress.parse("0.0.0.0", port) catch return false;
+    var listener = address.listen(io, .{
+        .reuse_address = true,
+    }) catch return false;
+
+    listener.deinit(io);
+
+    return true;
 }
 
 /// Its binary was written again after it started, or is gone: it runs old code.
@@ -722,4 +862,87 @@ test "a name is given once: a second folder of that name gets the next" {
     drop(&config, first);
 
     try std.testing.expect(read_route(io, arena, routes, "shop") == null);
+}
+
+test "a running site without its route is routed; routes no site claims go" {
+    var scratch = std.testing.tmpDir(.{});
+    defer scratch.cleanup();
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const root = try scratch.dir.realPathFileAlloc(io, ".", arena);
+    var environ: std.process.Environ.Map = .init(arena);
+
+    try environ.put("HOME", root);
+    try environ.put("PUBLR_CONFIG", try std.fs.path.join(arena, &.{ root, "config" }));
+    try environ.put("PUBLR_CACHE_DIR", try std.fs.path.join(arena, &.{ root, "cache" }));
+
+    const config = try Config.load(io, arena, &environ);
+    const routes = try folder_of(arena, &environ);
+
+    const expected = try std.fs.path.join(arena, &.{ root, "cache", "routes" });
+
+    try std.testing.expectEqualStrings(expected, routes);
+
+    for ([_][]const u8{ "a/shop", "b/shop" }) |sub| {
+        try scratch.dir.createDirPath(io, sub);
+        try scratch.dir.writeFile(io, .{
+            .sub_path = try std.fs.path.join(arena, &.{ sub, sites_module.project_file }),
+            .data = ".{}\n",
+        });
+    }
+
+    const a_shop = try std.fs.path.join(arena, &.{ root, "a/shop" });
+    var first = try sites_module.load(&config, a_shop, root);
+
+    first.local.port = 8101;
+    _ = try claim(&config, &first);
+
+    // Started by a `publr` from before the router: a port, no name, no route.
+    const b_shop = try std.fs.path.join(arena, &.{ root, "b/shop" });
+    var second = try sites_module.load(&config, b_shop, root);
+
+    second.local.port = 8102;
+    try sites_module.save(&config, second);
+    try pick_up(&config, &second, true);
+
+    const saved = try sites_module.load(&config, second.folder, root);
+
+    try std.testing.expectEqualStrings("shop-2", saved.local.host);
+    try std.testing.expect(saved.local.routed);
+    try std.testing.expectEqual(@as(u16, 8102), read_route(io, arena, routes, "shop-2").?.port);
+
+    // Its server moved to another port: the route follows.
+    second.local.port = 8103;
+    try pick_up(&config, &second, true);
+    try std.testing.expectEqual(@as(u16, 8103), read_route(io, arena, routes, "shop-2").?.port);
+
+    // A folder deleted by hand, a name its site no longer has, and what is no route at all.
+    const leftovers = [_][2][]const u8{
+        .{ "gone", "8104 /nowhere/gone\n" },
+        .{ "old", try std.fmt.allocPrint(arena, "8101 {s}\n", .{first.folder}) },
+        .{ "junk.tmp", "8105 /nowhere\n" },
+    };
+
+    for (leftovers) |pair| {
+        try std.Io.Dir.cwd().writeFile(io, .{
+            .sub_path = try std.fs.path.join(arena, &.{ routes, pair[0] }),
+            .data = pair[1],
+        });
+    }
+
+    try sweep(&config);
+
+    try std.testing.expect(read_route(io, arena, routes, "gone") == null);
+    try std.testing.expect(read_route(io, arena, routes, "old") == null);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(
+        io,
+        try std.fs.path.join(arena, &.{ routes, "junk.tmp" }),
+        .{},
+    ));
+    try std.testing.expectEqual(@as(u16, 8101), read_route(io, arena, routes, "shop").?.port);
+    try std.testing.expectEqual(@as(u16, 8103), read_route(io, arena, routes, "shop-2").?.port);
 }
