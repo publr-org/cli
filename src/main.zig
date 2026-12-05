@@ -35,8 +35,12 @@ pub const version = "0.3.4";
 const usage =
     \\publr: Publr sites on this computer and on Cloud
     \\
+    \\  publr presets              the kinds of app a new site may start with
     \\  publr new <name>           a new site in the default folder, started, opened
     \\                             --admin-only: no front end, / opens the admin
+    \\                             --preset <name> [--answer <input>=<words>...]: its
+    \\                             first app from a preset (`publr presets` lists them
+    \\                             and what each asks), and the message for your AI tool
     \\                             --publr <version>: that release, not the newest
     \\                             --admin <email> [--admin-name <name>]: its first admin
     \\                             --language <code>: its language (pl), not the default
@@ -128,6 +132,7 @@ pub fn main(init: std.process.Init) u8 {
 
 pub const Command = enum {
     new,
+    presets,
     init,
     ls,
     start,
@@ -241,6 +246,7 @@ fn run(init: std.process.Init) !u8 {
 
     switch (chosen) {
         .new => try new(init, &config, out, rest, self_path),
+        .presets => try list_presets(&config, out, rest),
         .init => try init_folder(&config, out, rest, self_path),
         .ls => try list(&config, out, rest),
         .start => for (try many(&config, rest)) |site| try start(&config, out, site, self_path),
@@ -558,6 +564,8 @@ fn new(
 ) !void {
     var name: ?[]const u8 = null;
     var options: core.project.Options = .{};
+    var preset: []const u8 = "";
+    var answers: std.ArrayList(core.presets.Answer) = .empty;
     var index: usize = 0;
 
     while (index < rest.len) : (index += 1) {
@@ -565,6 +573,19 @@ fn new(
 
         if (std.mem.eql(u8, word, "--admin-only")) {
             options.admin_only = true;
+        } else if (std.mem.eql(u8, word, "--preset") and index + 1 < rest.len) {
+            index += 1;
+            preset = rest[index];
+        } else if (std.mem.eql(u8, word, "--answer") and index + 1 < rest.len) {
+            index += 1;
+
+            // `<input>=<answer>`: the input's name, then the person's words.
+            const equals = std.mem.indexOfScalar(u8, rest[index], '=') orelse return error.Usage;
+
+            try answers.append(config.arena, .{
+                .name = rest[index][0..equals],
+                .value = rest[index][equals + 1 ..],
+            });
         } else if (std.mem.eql(u8, word, "--publr") and index + 1 < rest.len) {
             index += 1;
             options.publr = rest[index];
@@ -597,6 +618,19 @@ fn new(
 
     const chosen = name orelse return error.Usage;
 
+    if (answers.items.len > 0 and preset.len == 0) {
+        return error.Usage;
+    }
+
+    // A preset brings the app: the project starts with none, and Publr's starter is not written.
+    if (preset.len > 0) {
+        if (options.admin_only) {
+            return error.Usage;
+        }
+
+        options.admin_only = true;
+    }
+
     if (!core.sites.valid_name(chosen)) {
         std.debug.print("publr: a name is lowercase letters, digits and single hyphens, " ++
             "starting with a letter (up to {d})\n", .{core.sites.name_len_max});
@@ -613,6 +647,14 @@ fn new(
     var site = try core.project.new(config, chosen, self_path, options);
 
     try out.print("created {s} in {s}\n", .{ site.name, site.folder });
+
+    if (preset.len > 0) {
+        const applied = try core.presets.apply(config, site, preset, answers.items);
+
+        try out.print("  app    {s} at {s}\n", .{ applied.app, applied.path });
+        try out.print("\nFor your AI tool, in {s}:\n{s}\n\n", .{ site.folder, applied.message });
+    }
+
     try print_links(config, out, site);
 
     const publr = try versions.binary_for(config, site);
@@ -624,6 +666,23 @@ fn new(
 
     try out.flush();
     try browse(init, try core.sign_on.entry(config, &site, publr, "/admin"));
+}
+
+/// The kinds of app a new project may start with, from the Publr it would run.
+fn list_presets(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !void {
+    if (rest.len > 0) {
+        return error.Usage;
+    }
+
+    for (try core.presets.list(config)) |preset| {
+        try out.print("{s:<12} {s}: {s}\n", .{ preset.name, preset.label, preset.description });
+
+        for (preset.inputs) |input| {
+            const need = if (input.required) ", required" else "";
+
+            try out.print("             --answer {s}=...  {s}{s}\n", .{ input.name, input.label, need });
+        }
+    }
 }
 
 fn init_folder(
