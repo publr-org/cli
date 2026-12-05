@@ -153,28 +153,41 @@ pub fn serve(init: std.process.Init) !void {
     });
     defer listener.deinit(init.io);
 
+    // Each connection on its own: a browser opens connections ahead of time and leaves them
+    // idle, and one waiting for a request it may never send must not hold every other.
+    var connections: std.Io.Group = .init;
+    defer connections.cancel(init.io);
+
     while (true) {
         const stream = listener.accept(init.io) catch |err| {
             std.debug.print("publr helper: accept: {t}\n", .{err});
             continue;
         };
-        defer stream.close(init.io);
 
-        var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
-        defer arena_state.deinit();
-
-        const done = answer(init, arena_state.allocator(), stream, about) catch |err| switch (err) {
-            // Asking whether the helper is up: a connection and nothing sent.
-            error.EndOfStream => false,
-            else => blk: {
-                std.debug.print("publr helper: {t}\n", .{err});
-                break :blk false;
-            },
+        connections.concurrent(init.io, connection, .{ init, stream, about }) catch {
+            connection(init, stream, about);
         };
+    }
+}
 
-        if (done) {
-            return;
-        }
+/// One connection answered and closed; `/quit` ends the helper.
+fn connection(init: std.process.Init, stream: std.Io.net.Stream, about: []const u8) void {
+    defer stream.close(init.io);
+
+    var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena_state.deinit();
+
+    const done = answer(init, arena_state.allocator(), stream, about) catch |err| switch (err) {
+        // Asking whether the helper is up: a connection and nothing sent.
+        error.EndOfStream => false,
+        else => blk: {
+            std.debug.print("publr helper: {t}\n", .{err});
+            break :blk false;
+        },
+    };
+
+    if (done) {
+        std.process.exit(0);
     }
 }
 
