@@ -111,9 +111,29 @@ pub fn host_on_this_machine(host: []const u8) bool {
         on_this_machine(name);
 }
 
+/// What reading and writing the files takes, for a caller with no process `init` of its own
+/// (Desktop, through the core).
+pub const Place = struct {
+    io: std.Io,
+    arena: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+};
+
+fn place_of(init: std.process.Init) Place {
+    return .{
+        .io = init.io,
+        .arena = init.arena.allocator(),
+        .environ = init.environ_map,
+    };
+}
+
 pub fn path_of(init: std.process.Init, holder: Holder) !?[]const u8 {
-    const arena = init.arena.allocator();
-    const own = init.environ_map.get("PUBLR_CREDENTIALS") orelse "";
+    return path_at(place_of(init), holder);
+}
+
+pub fn path_at(place: Place, holder: Holder) !?[]const u8 {
+    const arena = place.arena;
+    const own = place.environ.get("PUBLR_CREDENTIALS") orelse "";
 
     if (own.len > 0) {
         return switch (holder) {
@@ -122,7 +142,7 @@ pub fn path_of(init: std.process.Init, holder: Holder) !?[]const u8 {
         };
     }
 
-    const root = config_module.root_of(arena, init.environ_map) catch return null;
+    const root = config_module.root_of(arena, place.environ) catch return null;
 
     std.debug.assert(root.len > 0);
 
@@ -139,10 +159,14 @@ pub fn load(init: std.process.Init) ![]const Site {
 }
 
 pub fn load_of(init: std.process.Init, holder: Holder) ![]const Site {
-    const arena = init.arena.allocator();
-    const path = try path_of(init, holder) orelse return &.{};
+    return load_at(place_of(init), holder);
+}
+
+pub fn load_at(place: Place, holder: Holder) ![]const Site {
+    const arena = place.arena;
+    const path = try path_at(place, holder) orelse return &.{};
     const limit: std.Io.Limit = .limited(file_bytes_max);
-    const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, limit) catch |err| {
+    const text = std.Io.Dir.cwd().readFileAlloc(place.io, path, arena, limit) catch |err| {
         return switch (err) {
             error.FileNotFound => &.{},
             else => err,
@@ -205,11 +229,15 @@ pub fn put(init: std.process.Init, site: Site) !void {
 }
 
 pub fn put_of(init: std.process.Init, holder: Holder, site: Site) !void {
+    return put_at(place_of(init), holder, site);
+}
+
+pub fn put_at(place: Place, holder: Holder, site: Site) !void {
     std.debug.assert(site.address.len > 0);
     std.debug.assert(site.token.len > 0);
 
-    const arena = init.arena.allocator();
-    const sites = try load_of(init, holder);
+    const arena = place.arena;
+    const sites = try load_at(place, holder);
     var kept: std.ArrayList(Site) = .empty;
 
     for (sites) |existing| {
@@ -223,7 +251,7 @@ pub fn put_of(init: std.process.Init, holder: Holder, site: Site) !void {
     }
 
     try kept.append(arena, site);
-    try save(init, holder, kept.items);
+    try save(place, holder, kept.items);
 }
 
 /// Forgets what was kept for `address`. False when nothing was.
@@ -248,16 +276,16 @@ pub fn remove_of(init: std.process.Init, holder: Holder, address: []const u8) !b
         return false;
     }
 
-    try save(init, holder, kept.items);
+    try save(place_of(init), holder, kept.items);
 
     return true;
 }
 
-fn save(init: std.process.Init, holder: Holder, sites: []const Site) !void {
+fn save(place: Place, holder: Holder, sites: []const Site) !void {
     std.debug.assert(sites.len <= sites_max);
 
-    const arena = init.arena.allocator();
-    const path = try path_of(init, holder) orelse return error.NoHome;
+    const arena = place.arena;
+    const path = try path_at(place, holder) orelse return error.NoHome;
     var stored: std.ArrayList(Site) = .empty;
 
     for (sites) |site| {
@@ -276,15 +304,15 @@ fn save(init: std.process.Init, holder: Holder, sites: []const Site) !void {
     const cwd = std.Io.Dir.cwd();
 
     if (std.fs.path.dirname(path)) |dir| {
-        try cwd.createDirPath(init.io, dir);
+        try cwd.createDirPath(place.io, dir);
     }
 
-    var file = try cwd.createFile(init.io, path, .{
+    var file = try cwd.createFile(place.io, path, .{
         .permissions = .fromMode(0o600),
     });
-    defer file.close(init.io);
+    defer file.close(place.io);
 
-    try file.writeStreamingAll(init.io, text);
+    try file.writeStreamingAll(place.io, text);
 }
 
 test "addresses: a scheme, no trailing slash, http only for this machine" {
