@@ -513,9 +513,11 @@ fn start(config: *const Config, self_path: []const u8) !void {
 }
 
 /// In the foreground: `publr router`, on port 80 of every address (macOS lets a user have
-/// port 80 only there), answering only this computer, until asked to quit.
-pub fn serve(init: std.process.Init) !void {
+/// port 80 only there), answering only this computer, until asked to quit. `--port <n>`: on
+/// that port instead, beside the computer's router (a test of it).
+pub fn serve(init: std.process.Init, words: []const []const u8) !void {
     const setup = init.arena.allocator();
+    const listen_port = try port_of(words);
     const binary = try std.process.executablePathAlloc(init.io, setup);
     const stat = try std.Io.Dir.cwd().statFile(init.io, binary, .{});
     const routes = try folder_of(setup, init.environ_map);
@@ -530,13 +532,13 @@ pub fn serve(init: std.process.Init) !void {
         .routes = routes,
         .about = about,
     };
-    const four = try std.Io.net.IpAddress.parse("0.0.0.0", port);
+    const four = try std.Io.net.IpAddress.parse("0.0.0.0", listen_port);
     var listener_four = try four.listen(init.io, .{
         .reuse_address = true,
     });
     defer listener_four.deinit(init.io);
 
-    const six = try std.Io.net.IpAddress.parse("::", port);
+    const six = try std.Io.net.IpAddress.parse("::", listen_port);
     // Browsers try `::1` for a `.localhost` name first; without it they fall back to
     // `127.0.0.1`, a moment later.
     var listener_six: ?std.Io.net.Server = six.listen(init.io, .{
@@ -544,7 +546,7 @@ pub fn serve(init: std.process.Init) !void {
     }) catch null;
     defer if (listener_six) |*listener| listener.deinit(init.io);
 
-    std.debug.print("publr router on port {d}: routes in {s}\n", .{ port, routes });
+    std.debug.print("publr router on port {d}: routes in {s}\n", .{ listen_port, routes });
 
     var connections: std.Io.Group = .init;
     defer connections.cancel(init.io);
@@ -554,6 +556,24 @@ pub fn serve(init: std.process.Init) !void {
     }
 
     accept_all(&shared, &listener_four, &connections);
+}
+
+fn port_of(words: []const []const u8) !u16 {
+    if (words.len == 0) {
+        return port;
+    }
+
+    if (words.len != 2 or !std.mem.eql(u8, words[0], "--port")) {
+        return error.Usage;
+    }
+
+    const given = std.fmt.parseInt(u16, words[1], 10) catch return error.Usage;
+
+    if (given == 0) {
+        return error.Usage;
+    }
+
+    return given;
 }
 
 const Shared = struct {
@@ -660,6 +680,12 @@ fn connection(shared: *const Shared, client: std.Io.net.Stream) void {
     };
     defer site.close(io);
 
+    // A server started by a `publr` from before the router knows itself by its port: it is
+    // asked at the names it has, and answers back on the plain ones.
+    if (ported_of(io, arena, route, label)) |ported| {
+        return pass_ported(io, arena, client, site, head, len, ported);
+    }
+
     var to_site = site.writer(io, &.{});
 
     to_site.interface.writeAll(head[0..len]) catch return;
@@ -674,6 +700,321 @@ fn connection(shared: *const Shared, client: std.Io.net.Stream) void {
     pipe(io, site, client);
     client.shutdown(io, .both) catch {};
     upstream.cancel(io);
+}
+
+/// The names a site's server was started with, when they carry its port (`shop.localhost:8112`):
+/// a server a `publr` from before the router started, until it starts again. Its marker
+/// (`data/publr.db.serve`: `<port> <key> <build> <url> <admin>`) says them.
+pub const Ported = struct {
+    label: []const u8,
+    port: u16,
+    /// The server's own hosts.
+    site: []const u8,
+    admin: []const u8,
+    /// The router's: `<label>.localhost`, `admin.<label>.localhost`.
+    plain_site: []const u8,
+    plain_admin: []const u8,
+};
+
+const marker_bytes_max: u32 = 1024;
+
+/// The server on the route's port, started at names other than the plain ones; null when it
+/// was started at those, or says nothing of them (a release that writes no marker).
+fn ported_of(io: std.Io, arena: std.mem.Allocator, route: Route, label: []const u8) ?Ported {
+    std.debug.assert(label.len > 0);
+
+    var buffer: [marker_bytes_max]u8 = undefined;
+    const path = std.fs.path.join(arena, &.{ route.folder, "data", "publr.db.serve" }) catch
+        return null;
+    const text = std.Io.Dir.cwd().readFile(io, path, &buffer) catch return null;
+
+    // Its hosts outlive the buffer.
+    const kept = arena.dupe(u8, text) catch return null;
+
+    return ported_from(arena, kept, route.port, label);
+}
+
+fn ported_from(
+    arena: std.mem.Allocator,
+    marker: []const u8,
+    route_port: u16,
+    label: []const u8,
+) ?Ported {
+    std.debug.assert(label.len > 0);
+
+    var words = std.mem.tokenizeAny(u8, marker, " \n");
+    const marker_port = std.fmt.parseInt(u16, words.next() orelse return null, 10) catch
+        return null;
+
+    // An old marker, of a server since gone: the one on the port says nothing.
+    if (marker_port != route_port) {
+        return null;
+    }
+
+    _ = words.next() orelse return null;
+    _ = words.next() orelse return null;
+
+    const site = host_of_url(words.next() orelse return null) orelse return null;
+    const admin = host_of_url(words.next() orelse return null) orelse return null;
+    const plain_site = std.fmt.allocPrint(arena, "{s}.localhost", .{label}) catch return null;
+    const plain_admin = std.fmt.allocPrint(arena, "admin.{s}", .{plain_site}) catch return null;
+
+    if (std.ascii.eqlIgnoreCase(site, plain_site) and std.ascii.eqlIgnoreCase(admin, plain_admin)) {
+        return null;
+    }
+
+    return .{
+        .label = label,
+        .port = route_port,
+        .site = site,
+        .admin = admin,
+        .plain_site = plain_site,
+        .plain_admin = plain_admin,
+    };
+}
+
+/// `http://shop.localhost:8112/x` → `shop.localhost:8112`; null for no `scheme://`.
+fn host_of_url(url: []const u8) ?[]const u8 {
+    const scheme_end = std.mem.indexOf(u8, url, "://") orelse return null;
+    const rest = url[scheme_end + 3 ..];
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+
+    if (end == 0) {
+        return null;
+    }
+
+    return rest[0..end];
+}
+
+/// The host the server knows for a plain name the browser asked for: its own site and admin
+/// hosts, and any other name of the site (an app's subdomain) with the port.
+fn server_host(arena: std.mem.Allocator, ported: Ported, name: []const u8) ![]const u8 {
+    std.debug.assert(name.len > 0);
+
+    if (std.ascii.eqlIgnoreCase(name, ported.plain_admin)) {
+        return ported.admin;
+    }
+
+    if (std.ascii.eqlIgnoreCase(name, ported.plain_site)) {
+        return ported.site;
+    }
+
+    return std.fmt.allocPrint(arena, "{s}:{d}", .{ name, ported.port });
+}
+
+/// An address the browser sent (`Origin`, `Referer`) at a plain name of the site, at the
+/// server's host instead: the server takes a request from its own origin only.
+fn to_server_address(arena: std.mem.Allocator, ported: Ported, address: []const u8) ![]const u8 {
+    const host = host_of_url(address) orelse return address;
+    const at = @intFromPtr(host.ptr) - @intFromPtr(address.ptr);
+
+    if (std.mem.indexOfScalar(u8, host, ':') != null) {
+        return address;
+    }
+
+    const host_label = label_of_host(host) orelse return address;
+
+    if (!std.mem.eql(u8, host_label, ported.label)) {
+        return address;
+    }
+
+    return std.mem.concat(arena, u8, &.{
+        address[0..at],
+        try server_host(arena, ported, host),
+        address[at + host.len ..],
+    });
+}
+
+/// A `Location` the server sent at one of its hosts, at the plain name instead: a redirect
+/// stays on the name.
+fn to_plain_address(arena: std.mem.Allocator, ported: Ported, address: []const u8) ![]const u8 {
+    const host = host_of_url(address) orelse return address;
+    const at = @intFromPtr(host.ptr) - @intFromPtr(address.ptr);
+    const plain = if (std.ascii.eqlIgnoreCase(host, ported.admin))
+        ported.plain_admin
+    else if (std.ascii.eqlIgnoreCase(host, ported.site))
+        ported.plain_site
+    else blk: {
+        const colon = std.mem.lastIndexOfScalar(u8, host, ':') orelse return address;
+        const host_port = std.fmt.parseInt(u16, host[colon + 1 ..], 10) catch return address;
+        const host_label = label_of_host(host[0..colon]) orelse return address;
+
+        if (host_port != ported.port or !std.mem.eql(u8, host_label, ported.label)) {
+            return address;
+        }
+
+        break :blk host[0..colon];
+    };
+
+    return std.mem.concat(arena, u8, &.{ address[0..at], plain, address[at + host.len ..] });
+}
+
+const Side = enum {
+    request,
+    response,
+};
+
+/// A whole head (through its blank line) for the server, or back for the browser: the hosts
+/// changed, and one exchange a connection (`Connection: close`), so no later request on it
+/// reaches the server unchanged. An upgrade (WebSocket) keeps its `Connection`.
+fn rewrite_head(
+    arena: std.mem.Allocator,
+    ported: Ported,
+    head: []const u8,
+    side: Side,
+) ![]const u8 {
+    std.debug.assert(std.mem.endsWith(u8, head, "\r\n\r\n"));
+
+    const first_end = std.mem.indexOf(u8, head, "\r\n").?;
+    const first = head[0..first_end];
+    const upgrade = switch (side) {
+        .request => header_in(head, "upgrade") != null,
+        .response => std.mem.startsWith(u8, first, "HTTP/1.1 101"),
+    };
+    var out: std.ArrayList(u8) = .empty;
+
+    try out.appendSlice(arena, first);
+    try out.appendSlice(arena, "\r\n");
+
+    var lines = std.mem.splitSequence(u8, head[first_end + 2 .. head.len - 4], "\r\n");
+
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse {
+            try out.print(arena, "{s}\r\n", .{line});
+            continue;
+        };
+        const key = line[0..colon];
+        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        const address_header = std.ascii.eqlIgnoreCase(key, "origin") or
+            std.ascii.eqlIgnoreCase(key, "referer");
+        const connection_header = std.ascii.eqlIgnoreCase(key, "connection") or
+            std.ascii.eqlIgnoreCase(key, "keep-alive");
+
+        if (connection_header and !upgrade) {
+            continue;
+        }
+
+        const changed = switch (side) {
+            .request => if (std.ascii.eqlIgnoreCase(key, "host"))
+                try server_host(arena, ported, name_of(value))
+            else if (address_header)
+                try to_server_address(arena, ported, value)
+            else
+                null,
+            .response => if (std.ascii.eqlIgnoreCase(key, "location"))
+                try to_plain_address(arena, ported, value)
+            else
+                null,
+        };
+
+        if (changed) |new_value| {
+            try out.print(arena, "{s}: {s}\r\n", .{ key, new_value });
+        } else {
+            try out.print(arena, "{s}\r\n", .{line});
+        }
+    }
+
+    if (!upgrade) {
+        try out.appendSlice(arena, "Connection: close\r\n");
+    }
+
+    try out.appendSlice(arena, "\r\n");
+
+    return out.items;
+}
+
+/// A header's value in a head, by its name in any case.
+fn header_in(head: []const u8, wanted: []const u8) ?[]const u8 {
+    var lines = std.mem.splitSequence(u8, head, "\r\n");
+
+    _ = lines.next();
+
+    while (lines.next()) |line| {
+        if (line.len == 0) {
+            return null;
+        }
+
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+
+        if (std.ascii.eqlIgnoreCase(line[0..colon], wanted)) {
+            return std.mem.trim(u8, line[colon + 1 ..], " \t");
+        }
+    }
+
+    return null;
+}
+
+/// Reads into `buffer` past `len` until a head's blank line is in it; the head's length with
+/// that line, or null when the peer ended first or the head is past `buffer`.
+fn read_head(io: std.Io, from: std.Io.net.Stream, buffer: []u8, len: *usize) ?usize {
+    std.debug.assert(len.* <= buffer.len);
+
+    while (true) {
+        if (std.mem.indexOf(u8, buffer[0..len.*], "\r\n\r\n")) |at| {
+            return at + 4;
+        }
+
+        if (len.* == buffer.len) {
+            return null;
+        }
+
+        var pieces = [_][]u8{buffer[len.*..]};
+        const got = (from.readWithControl(io, &pieces, &.{}) catch return null).data_len;
+
+        if (got == 0) {
+            return null;
+        }
+
+        len.* += got;
+    }
+}
+
+/// One exchange with a server on port names: the request's head at its names, the answer's
+/// at the plain ones, everything after either head passed as it is.
+fn pass_ported(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    client: std.Io.net.Stream,
+    site: std.Io.net.Stream,
+    head: []u8,
+    head_len: usize,
+    ported: Ported,
+) void {
+    std.debug.assert(head_len <= head.len);
+
+    var len = head_len;
+    const request_end = read_head(io, client, head, &len) orelse {
+        return reply(io, client, "431 Request Header Fields Too Large", "Too large.\n");
+    };
+    const request = rewrite_head(arena, ported, head[0..request_end], .request) catch return;
+    var to_site = site.writer(io, &.{});
+
+    to_site.interface.writeAll(request) catch return;
+    to_site.interface.writeAll(head[request_end..len]) catch return;
+
+    var upstream = io.concurrent(pipe, .{ io, client, site }) catch {
+        pipe(io, client, site);
+        return;
+    };
+    defer upstream.cancel(io);
+
+    const answer = arena.alloc(u8, head_bytes_max) catch return;
+    var answer_len: usize = 0;
+    var to_client = client.writer(io, &.{});
+
+    if (read_head(io, site, answer, &answer_len)) |answer_end| {
+        const answer_head = answer[0..answer_end];
+        const rewritten = rewrite_head(arena, ported, answer_head, .response) catch return;
+
+        to_client.interface.writeAll(rewritten) catch return;
+        to_client.interface.writeAll(answer[answer_end..answer_len]) catch return;
+        pipe(io, site, client);
+    } else {
+        // Ended, or a head past what any server here sends: what came, as it came.
+        to_client.interface.writeAll(answer[0..answer_len]) catch return;
+    }
+
+    client.shutdown(io, .both) catch {};
 }
 
 /// `from`'s bytes to `to` until `from` ends or either fails; `to` is then told no more comes.
@@ -945,4 +1286,85 @@ test "a running site without its route is routed; routes no site claims go" {
     ));
     try std.testing.expectEqual(@as(u16, 8101), read_route(io, arena, routes, "shop").?.port);
     try std.testing.expectEqual(@as(u16, 8103), read_route(io, arena, routes, "shop-2").?.port);
+}
+
+test "a server on port names is asked at them and answers on the plain ones" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const marker = "8112 key 1 http://shop.localhost:8112 http://admin.shop.localhost:8112\n";
+    const ported = ported_from(arena, marker, 8112, "shop").?;
+
+    // Started at the plain names, or an old marker of another port: passed as it is.
+    try std.testing.expect(ported_from(
+        arena,
+        "8112 key 1 http://shop.localhost http://admin.shop.localhost\n",
+        8112,
+        "shop",
+    ) == null);
+    try std.testing.expect(ported_from(arena, marker, 8113, "shop") == null);
+    try std.testing.expect(ported_from(arena, "", 8112, "shop") == null);
+
+    const request = try rewrite_head(arena, ported, "POST /api/x HTTP/1.1\r\n" ++
+        "Host: admin.shop.localhost\r\nOrigin: http://admin.shop.localhost\r\n" ++
+        "Referer: http://admin.shop.localhost/admin/content?a=1\r\n" ++
+        "Connection: keep-alive\r\nCookie: a=1\r\n\r\n", .request);
+
+    try std.testing.expectEqualStrings("POST /api/x HTTP/1.1\r\n" ++
+        "Host: admin.shop.localhost:8112\r\nOrigin: http://admin.shop.localhost:8112\r\n" ++
+        "Referer: http://admin.shop.localhost:8112/admin/content?a=1\r\n" ++
+        "Cookie: a=1\r\nConnection: close\r\n\r\n", request);
+
+    // An app's subdomain gets the port; another site's origin stays as it is.
+    const app = try rewrite_head(arena, ported, "GET / HTTP/1.1\r\nHost: blog.shop.localhost\r\n" ++
+        "Origin: http://other.localhost\r\n\r\n", .request);
+
+    try std.testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: blog.shop.localhost:8112\r\n" ++
+        "Origin: http://other.localhost\r\nConnection: close\r\n\r\n", app);
+
+    // A WebSocket keeps its upgrade.
+    const socket = try rewrite_head(arena, ported, "GET /ws HTTP/1.1\r\nHost: shop.localhost\r\n" ++
+        "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n", .request);
+
+    try std.testing.expectEqualStrings("GET /ws HTTP/1.1\r\nHost: shop.localhost:8112\r\n" ++
+        "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n", socket);
+
+    const redirect = try rewrite_head(
+        arena,
+        ported,
+        "HTTP/1.1 302 Found\r\n" ++
+            "Location: http://admin.shop.localhost:8112/admin\r\nConnection: keep-alive\r\n\r\n",
+        .response,
+    );
+
+    try std.testing.expectEqualStrings("HTTP/1.1 302 Found\r\n" ++
+        "Location: http://admin.shop.localhost/admin\r\nConnection: close\r\n\r\n", redirect);
+
+    try std.testing.expectEqualStrings(
+        "http://shop.localhost/?a=1",
+        try to_plain_address(arena, ported, "http://shop.localhost:8112/?a=1"),
+    );
+    try std.testing.expectEqualStrings(
+        "http://blog.shop.localhost/",
+        try to_plain_address(arena, ported, "http://blog.shop.localhost:8112/"),
+    );
+    try std.testing.expectEqualStrings("/admin", try to_plain_address(arena, ported, "/admin"));
+    try std.testing.expectEqualStrings(
+        "http://other.localhost:8112/",
+        try to_plain_address(arena, ported, "http://other.localhost:8112/"),
+    );
+
+    // Started before each site had a name: its hosts are mapped as they are.
+    const before_names = "8112 k 1 http://localhost:8112 http://admin.localhost:8112\n";
+    const shared = ported_from(arena, before_names, 8112, "shop").?;
+
+    try std.testing.expectEqualStrings(
+        "admin.localhost:8112",
+        try server_host(arena, shared, "admin.shop.localhost"),
+    );
+    try std.testing.expectEqualStrings(
+        "http://admin.shop.localhost/admin",
+        try to_plain_address(arena, shared, "http://admin.localhost:8112/admin"),
+    );
 }
