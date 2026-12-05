@@ -30,8 +30,20 @@ its session ends) runs per config, on a port worked out from the config's folder
 9999), so a test's config never answers for yours; starting a site sets it to trust its own
 config's helper and key again when it trusts another, and a helper left by a rebuilt binary
 is replaced. Each site keeps what this computer knows of it
-(port, process) in its own `.publr/local.json`. A port is chosen under a lock in the cache
+(port, name, process) in its own `.publr/local.json`. A port is chosen under a lock in the cache
 (below), shared by every config, so two `publr` processes never give two sites the same one.
+
+Each local site is at a name of its own, `http://<name>.localhost`, its admin at
+`http://admin.<name>.localhost`: a browser keeps a host's cookies for every port, so sites
+sharing `localhost` filled each other's requests with their cookies. Starting a site starts
+the router (`publr router`, in the background) on port 80, one for the whole computer: it
+reads each request's `Host`, finds the site's port in `routes/<name>` in the computer's cache
+folder (`~/Library/Caches/Publr/routes`, whatever `PUBLR_CACHE_DIR` says, as every config
+shares port 80) and passes the connection there both ways as it is, WebSockets and streams
+included. It answers only this computer. A name is given once and kept; a second site of the
+same name gets `<name>-2`. Where port 80 cannot be had (another program holds it; Linux keeps
+it for root), sites are at their names on their own ports, `http://<name>.localhost:<port>`.
+A site still running at other addresses (started before) is started again at its own.
 
 ## Building
 

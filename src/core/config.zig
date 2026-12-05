@@ -37,6 +37,9 @@ pub const Config = struct {
     time_zone: []const u8 = "",
     /// `--publr`: the Publr for this call alone, ahead of `publr`; never saved.
     call_publr: []const u8 = "",
+    /// The `publr` command's own binary, which a site's start runs as the router on port 80
+    /// (`router.ensure`); empty leaves the router as it is. Never saved.
+    command: []const u8 = "",
 
     /// Read, or made with the defaults the first time. Everything it holds is in `arena`.
     pub fn load(

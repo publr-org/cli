@@ -143,6 +143,7 @@ pub const Command = enum {
     config,
     versions,
     helper,
+    router,
     login,
     logout,
     whoami,
@@ -236,6 +237,8 @@ fn run(init: std.process.Init) !u8 {
 
     const self_path = try std.process.executablePathAlloc(init.io, arena);
 
+    config.command = self_path;
+
     switch (chosen) {
         .new => try new(init, &config, out, rest, self_path),
         .init => try init_folder(&config, out, rest, self_path),
@@ -255,6 +258,7 @@ fn run(init: std.process.Init) !u8 {
         .config => try configure(&config, out, rest),
         .versions => try versions_command(&config, out, rest),
         .helper => try core.helper.serve(init),
+        .router => try core.router.serve(init),
         .login, .logout, .whoami => {
             // `--site` names the address when the words do not.
             const account = if (globals.site != null and rest.len == 0)
@@ -768,7 +772,7 @@ fn print_links(config: *const Config, out: *std.Io.Writer, site: Site) !void {
     });
 }
 
-/// The path of a whole address on the site (`http://admin.localhost:8080/admin/x` is
+/// The path of a whole address on the site (`http://admin.shop.localhost/admin/x` is
 /// `/admin/x`), so a link a command answered opens as it is; null for an address without a
 /// path and for any other word.
 fn path_of_address(word: []const u8) ?[]const u8 {
@@ -788,7 +792,7 @@ fn path_of_address(word: []const u8) ?[]const u8 {
 
 test "a whole address opens at its path" {
     try std.testing.expectEqualStrings("/admin/merge/a/approve", path_of_address(
-        "http://admin.localhost:8080/admin/merge/a/approve",
+        "http://admin.shop.localhost/admin/merge/a/approve",
     ).?);
     try std.testing.expect(path_of_address("https://x.publr.app") == null);
     try std.testing.expect(path_of_address("branchy") == null);
@@ -908,6 +912,8 @@ fn remove(init: std.process.Init, config: *Config, out: *std.Io.Writer, rest: []
     }
 
     try server.stop(config, &site);
+    // Its name is free for another site.
+    core.router.drop(config, site);
 
     const kept = try std.fmt.allocPrint(config.arena, "{s}-{d}", .{ site.name, server.now_ms(config.io) });
     const cwd = std.Io.Dir.cwd();

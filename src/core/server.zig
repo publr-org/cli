@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const ports = @import("ports.zig");
+const router = @import("router.zig");
 
 const Config = config_module.Config;
 const Site = sites_module.Site;
@@ -77,18 +78,31 @@ pub fn answers_publr(io: std.Io, port: u16) bool {
         std.mem.indexOf(u8, text, "\"version\"") != null;
 }
 
+/// The site's address: its own name under `.localhost` (`http://shop.localhost`), so a
+/// browser keeps its cookies apart from every other site's; with its port when it was started
+/// without the router (`http://shop.localhost:8112`). `*.localhost` needs no setup on any
+/// system.
 pub fn site_url(arena: std.mem.Allocator, site: Site) ![]const u8 {
-    std.debug.assert(site.local.port > 0);
-
-    return std.fmt.allocPrint(arena, "http://localhost:{d}", .{site.local.port});
+    return address_of(arena, site, "");
 }
 
 /// The admin's own origin: another host than the site's, so the site's scripts never run
-/// beside the admin's session. `*.localhost` needs no setup on any system.
+/// beside the admin's session (`http://admin.shop.localhost`).
 pub fn admin_origin(arena: std.mem.Allocator, site: Site) ![]const u8 {
-    std.debug.assert(site.local.port > 0);
+    return address_of(arena, site, "admin.");
+}
 
-    return std.fmt.allocPrint(arena, "http://admin.localhost:{d}", .{site.local.port});
+fn address_of(arena: std.mem.Allocator, site: Site, prefix: []const u8) ![]const u8 {
+    std.debug.assert(site.local.port > 0);
+    std.debug.assert(prefix.len <= 8);
+
+    const host = if (site.local.host.len > 0) site.local.host else try router.label_of(arena, site.name);
+
+    if (site.local.routed) {
+        return std.fmt.allocPrint(arena, "http://{s}{s}.localhost", .{ prefix, host });
+    }
+
+    return std.fmt.allocPrint(arena, "http://{s}{s}.localhost:{d}", .{ prefix, host, site.local.port });
 }
 
 pub fn admin_url(arena: std.mem.Allocator, site: Site) ![]const u8 {
@@ -127,11 +141,26 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     std.debug.assert(more.len <= 16);
 
     try ensure_port(config, site);
+    _ = try router.claim(config, site);
 
-    // Already up. Another program on the port is not the site: serving finds the port taken
-    // and the site gets another.
+    if (config.command.len > 0 and !(router.ensure(config, config.command) catch false)) {
+        say_no_router(site.*);
+    }
+
+    // Behind the router when one answers on port 80; else at its name on its own port.
+    site.local.routed = router.up(config.io);
+    try sites_module.save(config, site.*);
+
+    // Already up, at the addresses it has now. Another program on the port is not the site:
+    // serving finds the port taken and the site gets another.
     if (answers_publr(config.io, site.local.port)) {
-        return;
+        if (try served_at_own_addresses(config, site.*)) {
+            return router.register(config, site.*);
+        }
+
+        // Started at other addresses (a Publr from before each site had a name of its own,
+        // or before the router was up): started again, at these.
+        try stop(config, site);
     }
 
     const arena = config.arena;
@@ -165,6 +194,8 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
         });
     }
 
+    try router.register(config, site.*);
+
     // Arriving, the folder has no database yet: nothing to trust anyone with until it does.
     if (arriving_in(more)) {
         return;
@@ -176,6 +207,21 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     @import("sign_on.zig").trust(config, site.*, publr) catch |err| {
         std.log.warn("{s}: its sign-on helper: {t}", .{ site.name, err });
     };
+}
+
+var said_no_router = false;
+
+/// Once a run: port 80 could not be had, so sites show their ports.
+fn say_no_router(site: Site) void {
+    std.debug.assert(site.local.port > 0);
+
+    if (said_no_router) {
+        return;
+    }
+
+    said_no_router = true;
+    std.debug.print("publr: port 80 is taken or not open to this user, so sites are at their " ++
+        "names on their own ports (http://{s}.localhost:{d})\n", .{ site.local.host, site.local.port });
 }
 
 fn arriving_in(more: []const []const u8) bool {
@@ -299,6 +345,28 @@ fn log_says(config: *const Config, log: []const u8, text: []const u8) !bool {
     };
 
     return std.mem.indexOf(u8, written, text) != null;
+}
+
+/// The running server says (in its marker) it serves the site at the addresses it has now.
+/// A marker that does not say is taken as yes: nothing is restarted on a guess.
+fn served_at_own_addresses(config: *const Config, site: Site) !bool {
+    std.debug.assert(site.local.port > 0);
+
+    const marker = try std.fs.path.join(config.arena, &.{ site.folder, "data", "publr.db.serve" });
+    var buffer: [1024]u8 = undefined;
+    const text = std.Io.Dir.cwd().readFile(config.io, marker, &buffer) catch return true;
+    var words = std.mem.tokenizeAny(u8, text, " \n");
+    var skipped: u32 = 0;
+
+    while (skipped < 3) : (skipped += 1) {
+        _ = words.next() orelse return true;
+    }
+
+    const url = words.next() orelse return true;
+    const admin = words.next() orelse return true;
+
+    return std.mem.eql(u8, std.mem.trimEnd(u8, url, "/"), try site_url(config.arena, site)) and
+        std.mem.eql(u8, std.mem.trimEnd(u8, admin, "/"), try admin_origin(config.arena, site));
 }
 
 /// The server marker (`<port> <key> <build> <url> <admin>`) names `port` and was written

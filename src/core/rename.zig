@@ -78,6 +78,11 @@ pub fn rename(config: *Config, site: Site, new_name: []const u8) !Site {
 
     var renamed = try sites_module.load(config, folder, if (own_entry) folder else site.entry);
 
+    // The old name is given up; the new one is claimed as it starts.
+    @import("router.zig").drop(config, moving);
+    renamed.local.host = "";
+    try sites_module.save(config, renamed);
+
     if (was_running) {
         try server.start(config, &renamed, try versions.binary_for(config, renamed));
     }
