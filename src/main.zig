@@ -49,6 +49,7 @@ const usage =
     \\  publr restart <name>...    stop, then start
     \\  publr open [<name>] [path] the admin in your browser, signed in (or any page: / )
     \\                             --print: the signed-in link instead (good for a minute, once)
+    \\                             a whole address on the site opens at its path (a review)
     \\  publr logs [<name>]        the end of the site's server log
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
@@ -186,10 +187,6 @@ fn run(init: std.process.Init) !u8 {
     if (plugin_build_command.handles(words)) {
         const address = try elsewhere(init, &config, globals);
 
-        if (globals.env != null and address == null) {
-            return env_on_this_computer();
-        }
-
         return plugin_build_command.run_command(init, &config, address, globals.env, words);
     }
 
@@ -311,8 +308,7 @@ pub fn own(words: []const []const u8) ?Command {
 const Globals = struct {
     /// `--site <address>`: the Publr elsewhere a command goes to.
     site: ?[]const u8 = null,
-    /// `--env <name>`: one of that site's copies; a command run here, by this command or a
-    /// site on this computer, has none.
+    /// `--env <name>`: one of the site's copies, a branch, on a site elsewhere or here.
     env: ?[]const u8 = null,
     /// `--publr <release|path>`: the Publr every site runs for this call.
     publr: ?[]const u8 = null,
@@ -348,12 +344,12 @@ fn take_globals(words: *[]const []const u8) !Globals {
     return globals;
 }
 
-/// `--env` with no site elsewhere, for a command run here: a site on this computer keeps no
-/// copies, so the command would run on the site itself.
+/// `--env` with no site elsewhere, for `plugin module`, which reads a site elsewhere; a
+/// branch of a site here builds with `plugin build`.
 fn env_on_this_computer() u8 {
-    std.debug.print("publr: --env names a branch of a site on Cloud, and a site on this " ++
-        "computer has no copies: for a Cloud branch, `publr --site <address> --env <branch> " ++
-        "<command>`\n", .{});
+    std.debug.print("publr: `plugin module` reads a site elsewhere (`publr --site <address> " ++
+        "--env <branch> plugin module ...`); a branch of a site here builds with `publr " ++
+        "--env <branch> plugin build --name <name>`\n", .{});
 
     return 2;
 }
@@ -772,7 +768,34 @@ fn print_links(config: *const Config, out: *std.Io.Writer, site: Site) !void {
     });
 }
 
-/// `[<name>] [path] [--print]`: a word starting with `/` is the path.
+/// The path of a whole address on the site (`http://admin.localhost:8080/admin/x` is
+/// `/admin/x`), so a link a command answered opens as it is; null for an address without a
+/// path and for any other word.
+fn path_of_address(word: []const u8) ?[]const u8 {
+    const schemes = [_][]const u8{ "http://", "https://" };
+
+    for (schemes) |scheme| {
+        if (std.mem.startsWith(u8, word, scheme)) {
+            const rest = word[scheme.len..];
+            const at = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+
+            return rest[at..];
+        }
+    }
+
+    return null;
+}
+
+test "a whole address opens at its path" {
+    try std.testing.expectEqualStrings("/admin/merge/a/approve", path_of_address(
+        "http://admin.localhost:8080/admin/merge/a/approve",
+    ).?);
+    try std.testing.expect(path_of_address("https://x.publr.app") == null);
+    try std.testing.expect(path_of_address("branchy") == null);
+}
+
+/// `[<name>] [path] [--print]`: a word starting with `/` is the path, and a whole
+/// address on the site stands for its path.
 fn open(
     init: std.process.Init,
     config: *const Config,
@@ -789,6 +812,8 @@ fn open(
             printed = true;
         } else if (word.len > 0 and word[0] == '/') {
             back = word;
+        } else if (path_of_address(word)) |path| {
+            back = path;
         } else if (name == null) {
             name = word;
         } else {
