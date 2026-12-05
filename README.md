@@ -47,7 +47,8 @@ A site left running by an older `publr` is routed as it runs, no restart, the ne
 `publr ls` lists it or any site starts. Its server still knows itself by its port, so the
 router asks it at those names (`Host`, `Origin`, `Referer`) and turns its redirects back to
 the plain ones, one request a connection; links in its pages keep the port until `publr
-start` starts it again at its own addresses. Routes of folders deleted or renamed by hand go then too.
+start` starts it again at its own addresses. Routes of folders deleted or renamed by hand
+go then too.
 
 ## Building
 
