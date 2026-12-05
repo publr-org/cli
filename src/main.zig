@@ -264,7 +264,7 @@ fn run(init: std.process.Init) !u8 {
         .config => try configure(&config, out, rest),
         .versions => try versions_command(&config, out, rest),
         .helper => try core.helper.serve(init),
-        .router => try core.router.serve(init),
+        .router => try core.router.serve(init, rest),
         .login, .logout, .whoami => {
             // `--site` names the address when the words do not.
             const account = if (globals.site != null and rest.len == 0)

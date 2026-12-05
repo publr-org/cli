@@ -44,8 +44,10 @@ included. It answers only this computer. A name is given once and kept; a second
 same name gets `<name>-2`. Where port 80 cannot be had (another program holds it; Linux keeps
 it for root), sites are at their names on their own ports, `http://<name>.localhost:<port>`.
 A site left running by an older `publr` is routed as it runs, no restart, the next time
-`publr ls` lists it or any site starts; `publr start` on it starts it again at its own
-addresses. Routes of folders deleted or renamed by hand go then too.
+`publr ls` lists it or any site starts. Its server still knows itself by its port, so the
+router asks it at those names (`Host`, `Origin`, `Referer`) and turns its redirects back to
+the plain ones, one request a connection; links in its pages keep the port until `publr
+start` starts it again at its own addresses. Routes of folders deleted or renamed by hand go then too.
 
 ## Building
 
