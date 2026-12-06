@@ -194,7 +194,8 @@ fn write_route(config: *const Config, folder: []const u8, label: []const u8, sit
     });
 }
 
-/// The site's route says its port now: written as it starts, its port chosen.
+/// The site's route says its port now: written as it starts, its port chosen. Never over
+/// another folder's site running at that name: that is said, and the start refused.
 pub fn register(config: *const Config, site: Site) !void {
     std.debug.assert(site.local.host.len > 0);
     std.debug.assert(site.local.port > 0);
@@ -202,6 +203,18 @@ pub fn register(config: *const Config, site: Site) !void {
     const folder = try folder_of(config.arena, config.environ);
 
     try std.Io.Dir.cwd().createDirPath(config.io, folder);
+
+    if (read_route(config.io, config.arena, folder, site.local.host)) |route| {
+        const other = !std.mem.eql(u8, route.folder, site.folder);
+
+        if (other and route.port != site.local.port and server.answers_publr(config.io, route.port)) {
+            std.debug.print("publr: {s}.localhost is taken by the site in {s}; stop that " ++
+                "site, or rename one of them\n", .{ site.local.host, route.folder });
+
+            return error.NameTaken;
+        }
+    }
+
     try write_route(config, folder, site.local.host, site.local.port, site.folder);
 }
 
