@@ -86,6 +86,8 @@ const Local = struct {
     start: []const u8,
     sign_in: sign_in_module.SignIn,
     out: *std.Io.Writer,
+    /// The tool's messages: read here too while the site asks its person something.
+    in: *std.Io.Reader,
 };
 
 const Site = struct {
@@ -123,6 +125,7 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
             .keep = keep,
         },
         .out = &stdout.interface,
+        .in = &stdin.interface,
     };
     var count: u64 = 0;
 
@@ -362,6 +365,10 @@ fn call(local: *Local, init: std.process.Init, asked: Asked) !void {
         .site => |found| found,
         .says => |text| return text_result(local.out, asked.id, text, true),
     };
+    if (eql(tool, "approve")) {
+        return approve_on_site(local, init, asked, site);
+    }
+
     const reply = forward(init, site, asked.text) catch |err| {
         const text = try std.fmt.allocPrint(arena, "Could not reach {s}: {t}", .{
             site.address,
@@ -392,6 +399,106 @@ fn call(local: *Local, init: std.process.Init, asked: Asked) !void {
     try local.out.writeAll(std.mem.trim(u8, reply.body, " \r\n\t"));
     try local.out.writeByte('\n');
 }
+
+const Approving = struct {
+    local: *Local,
+    init: std.process.Init,
+    site: Site,
+};
+
+/// `approve`: the site asks the person in this terminal. Its question goes to the tool as
+/// it comes; the tool's reply goes back to the site; then the site's answer to the call.
+fn approve_on_site(local: *Local, init: std.process.Init, asked: Asked, site: Site) !void {
+    std.debug.assert(asked.text.len > 0);
+    std.debug.assert(site.token.len > 0);
+
+    const arena = init.arena.allocator();
+    var approving: Approving = .{
+        .local = local,
+        .init = init,
+        .site = site,
+    };
+    const status = remote.post_streamed(init.io, arena, .{
+        .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, mcp.route }),
+        .payload = asked.text,
+        .token = site.token,
+    }, &approving, approving_event) catch |err| {
+        const text = try std.fmt.allocPrint(arena, "Could not reach {s}: {t}", .{
+            site.address,
+            err,
+        });
+
+        return text_result(local.out, asked.id, text, true);
+    };
+
+    if (status != .ok) {
+        const text = try std.fmt.allocPrint(arena, "{s} answered {d}", .{
+            site.address,
+            @backingInt(status),
+        });
+
+        return text_result(local.out, asked.id, text, true);
+    }
+}
+
+/// One message from the site: handed to the tool. A question to the tool's person is
+/// waited on: the tool's next messages are read until its reply, which goes to the site.
+fn approving_event(approving: *Approving, data: []const u8) anyerror!void {
+    std.debug.assert(data.len > 0);
+
+    const local = approving.local;
+    const arena = approving.init.arena.allocator();
+
+    try local.out.writeAll(std.mem.trim(u8, data, " \r\n\t"));
+    try local.out.writeByte('\n');
+    try local.out.flush();
+
+    const message = std.json.parseFromSliceLeaky(Value, arena, data, .{}) catch return;
+
+    if (message != .object or message.object.get("method") == null) {
+        return;
+    }
+
+    const question = message.object.get("id") orelse return;
+
+    if (question != .string) {
+        return;
+    }
+
+    var count: u32 = 0;
+
+    while (count < replies_max) : (count += 1) {
+        const line = try local.in.takeDelimiter('\n') orelse return;
+        const text = std.mem.trim(u8, line, " \r\t");
+        const reply = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch continue;
+
+        if (reply != .object) {
+            continue;
+        }
+
+        const method = string_of(reply, "method") orelse "";
+        const id = reply.object.get("id") orelse continue;
+
+        if (method.len == 0 and id == .string and eql(id.string, question.string)) {
+            const owned = try arena.dupe(u8, text);
+            const sent = try forward(approving.init, approving.site, owned);
+
+            std.debug.assert(@backingInt(sent.status) < 600);
+            return;
+        }
+
+        if (eql(method, "ping")) {
+            try write_result(local.out, id, struct {}{});
+        } else if (method.len > 0) {
+            try reply_error(local.out, id, -32603, "Publr is waiting for your person's answer");
+        }
+
+        try local.out.flush();
+    }
+}
+
+/// The tool's messages read while one question waits, at most: then it is given up on.
+const replies_max: u32 = 1024;
 
 /// The site the folder works on and this computer's token for it; with `ask`, the person
 /// asked in the browser when there is none yet.

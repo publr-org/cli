@@ -232,6 +232,114 @@ pub fn post(io: std.Io, arena: std.mem.Allocator, request: Post) !Reply {
     };
 }
 
+/// A JSON body posted to `url` that may be answered as a stream of events: each event's
+/// data is handed to `on_event` as it arrives (an answer in plain JSON is one event). The
+/// status the site answered.
+pub fn post_streamed(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    request: Post,
+    context: anytype,
+    comptime on_event: fn (@TypeOf(context), []const u8) anyerror!void,
+) !std.http.Status {
+    std.debug.assert(request.url.len > 0);
+    std.debug.assert(request.payload.len > 0);
+
+    var client: std.http.Client = .{
+        .allocator = arena,
+        .io = io,
+    };
+    defer client.deinit();
+
+    const uri = try std.Uri.parse(request.url);
+    const authorization = try gate.headers(arena, request.proxy, request.token);
+    const accept: std.http.Header = .{
+        .name = "accept",
+        .value = "application/json, text/event-stream",
+    };
+    const headers = try std.mem.concat(arena, std.http.Header, &.{ authorization, &.{accept} });
+    var sent = try client.request(.POST, uri, .{
+        .connection = try connected(&client, uri),
+        .keep_alive = false,
+        .redirect_behavior = .unhandled,
+        .headers = .{
+            .content_type = .{
+                .override = "application/json",
+            },
+            .accept_encoding = .omit,
+        },
+        .extra_headers = headers,
+    });
+    defer sent.deinit();
+
+    sent.transfer_encoding = .{
+        .content_length = request.payload.len,
+    };
+
+    var body_writer = try sent.sendBodyUnflushed(&.{});
+
+    try body_writer.writer.writeAll(request.payload);
+    try body_writer.end();
+    try sent.connection.?.flush();
+
+    var response = try sent.receiveHead(&.{});
+    const status = response.head.status;
+    const streamed = if (response.head.content_type) |kind|
+        std.mem.startsWith(u8, kind, "text/event-stream")
+    else
+        false;
+    var line_buffer: [event_bytes_max]u8 = undefined;
+    const reader = response.reader(&line_buffer);
+
+    if (!streamed) {
+        var body: std.Io.Writer.Allocating = .init(arena);
+
+        _ = reader.streamRemaining(&body.writer) catch |err| switch (err) {
+            error.ReadFailed => return response.bodyErr().?,
+            else => |other| return other,
+        };
+        try on_event(context, body.written());
+
+        return status;
+    }
+
+    var data: std.ArrayList(u8) = .empty;
+
+    while (true) {
+        const line = reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.ReadFailed => return response.bodyErr().?,
+            else => |other| return other,
+        } orelse break;
+        const text = std.mem.trimEnd(u8, line, "\r");
+
+        if (text.len == 0) {
+            if (data.items.len > 0) {
+                try on_event(context, data.items);
+                data.clearRetainingCapacity();
+            }
+
+            continue;
+        }
+
+        if (std.mem.startsWith(u8, text, "data:")) {
+            if (data.items.len > 0) {
+                try data.append(arena, '\n');
+            }
+
+            try data.appendSlice(arena, std.mem.trimStart(u8, text["data:".len..], " "));
+        }
+    }
+
+    if (data.items.len > 0) {
+        try on_event(context, data.items);
+    }
+
+    return status;
+}
+
+/// One event's line, at most: a message as large as the site's `/mcp` takes.
+const event_bytes_max: usize = 1 << 20;
+
 /// How long a request waits for the site to take its connection. A network that drops it
 /// silently would otherwise hold the command until the system gives up (75 seconds on macOS),
 /// while a person waits on a sign-in they already approved.
