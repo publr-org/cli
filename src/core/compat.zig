@@ -1,5 +1,5 @@
-//! A site on this computer measured against the Publr Cloud runs: up to date, an update out,
-//! its Cloud project ahead of it, or local only (Cloud's Publr cannot open its database, as
+//! A site on this computer measured against the Publr Cloud runs: up to date, one it can update
+//! to, its Cloud project ahead of it, or local only (Cloud's Publr cannot open its database, as
 //! when a development build of Publr made it). The command, `publr ls` and Desktop show the
 //! same state; `publr upgrade <site>` (`update.zig`) is the one action that fixes each.
 //! `.agents/specs/updates.md`, "Sites on a computer".
@@ -303,7 +303,7 @@ fn modified_of(config: *const Config, binary: []const u8) i96 {
 pub fn label(version: Version) []const u8 {
     return switch (version.state) {
         .up_to_date => "up to date",
-        .update_available => "update out",
+        .update_available => "can update",
         .local_only => "local only",
     };
 }

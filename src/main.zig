@@ -20,6 +20,7 @@ const push_command = @import("commands/push.zig");
 const deploy_command = @import("commands/deploy.zig");
 const seed_command = @import("commands/seed.zig");
 const report_command = @import("commands/report.zig");
+const screenshot_command = @import("commands/screenshot.zig");
 const toolchain = @import("commands/toolchain.zig");
 const clash = @import("clash.zig");
 
@@ -54,7 +55,13 @@ const usage =
     \\  publr open [<name>] [path] the admin in your browser, signed in (or any page: / )
     \\                             --print: the signed-in link instead (good for a minute, once)
     \\                             a whole address on the site opens at its path (a review)
-    \\  publr logs [<name>]        the end of the site's server log
+    \\  publr logs [<name>]        the end of the site's server log (--env <branch>: that
+    \\                             branch's, which says why its preview fails)
+    \\  publr screenshot [<name>] [<path>]
+    \\                             a page as a PNG, its file's path printed, taken by Chrome,
+    \\                             Chromium, Edge or Brave here (--env <branch>: as the branch
+    \\                             shows it; --width 390: a phone's; --full: the whole page,
+    \\                             not the window; --dark: its dark look; --out <file.png>)
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
     \\                             Cloud is renamed on Cloud instead
@@ -141,6 +148,7 @@ pub const Command = enum {
     restart,
     open,
     logs,
+    screenshot,
     rm,
     rename,
     upgrade,
@@ -227,7 +235,7 @@ fn run(init: std.process.Init) !u8 {
         return hand_on(init, &config, globals.env, words);
     };
 
-    if (globals.env != null) {
+    if (globals.env != null and chosen != .logs and chosen != .screenshot) {
         std.debug.print("publr: --env names a branch of a site on Cloud, for a command sent " ++
             "to it (`publr --site <address> --env <branch> <command>`); `{s}` is this " ++
             "command's own and takes none\n", .{words[0]});
@@ -256,7 +264,7 @@ fn run(init: std.process.Init) !u8 {
             try start(&config, out, site, self_path);
         },
         .open => try open(init, &config, out, rest, self_path),
-        .logs => try logs(&config, out, rest),
+        .logs => try logs(&config, out, rest, globals.env),
         .rm => try remove(init, &config, out, rest),
         .rename => return rename_site(&config, out, rest),
         .upgrade => return upgrade_of(&config, out, rest),
@@ -284,6 +292,7 @@ fn run(init: std.process.Init) !u8 {
         .mcp => return mcp_command.run(init, rest),
         .setup => return setup_command.run(init, out, rest),
         .skill => return skill_command.run(init, out, rest),
+        .screenshot => return screenshot(init, &config, out, rest, globals.env),
         .pack => return pack_command.pack(&config, out, rest),
         .unpack => return pack_command.unpack(&config, out, rest),
         .clone => return clone_command.run(init, &config, out, rest, self_path),
@@ -751,6 +760,8 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     }
 
     var entry: []const u8 = "";
+    var can_update = false;
+    var local_only = false;
 
     for (sites.all) |site| {
         if (!std.mem.eql(u8, entry, site.entry)) {
@@ -761,7 +772,13 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
 
         const state = if (server.running(config.io, site)) "running" else "stopped";
         const publr = versions.running_label(config, site) catch "unreadable";
-        const standing = if (compat.of(config, site, .{})) |found| compat.label(found) else |_| "unknown";
+        const found = compat.of(config, site, .{}) catch null;
+        const standing = if (found) |measured| compat.label(measured) else "unknown";
+
+        if (found) |measured| {
+            can_update = can_update or measured.state == .update_available;
+            local_only = local_only or measured.state == .local_only;
+        }
 
         if (site.local.port == 0) {
             try out.print("  {s:<24} {s:<8} {s:<18} {s:<13} {s:<24} {s}\n", .{ site.name, state, publr, standing, "-", "-" });
@@ -776,6 +793,14 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
             try server.site_url(config.arena, site),
             try server.admin_url(config.arena, site),
         });
+    }
+
+    if (can_update) {
+        try out.print("\ncan update: Publr Cloud runs a newer Publr; `publr upgrade <name>` moves the site to it\n", .{});
+    }
+
+    if (local_only) {
+        try out.print("\nlocal only: Publr Cloud's Publr cannot open its database; `publr upgrade <name>` repairs it\n", .{});
     }
 }
 
@@ -935,15 +960,21 @@ pub fn browse(init: std.process.Init, link: []const u8) !void {
     _ = try child.wait(init.io);
 }
 
-fn logs(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !void {
+/// The end of a site's server log, or of one of its branches' (`--env <branch>`), whose
+/// server Publr starts in the branch's folder with its output in `data/serve.log`.
+fn logs(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, env: ?[]const u8) !void {
     if (rest.len > 1) {
         return error.Usage;
     }
 
     const site = try one(config, if (rest.len == 1) rest[0] else null);
-    const path = try server.log_path(config.arena, site);
+    const path = if (env) |branch| try branch_log_path(config.arena, site, branch) else try server.log_path(config.arena, site);
     const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, .limited(1 << 24)) catch |err| {
         if (err == error.FileNotFound) {
+            if (env) |branch| {
+                return out.print("{s} has no branch {s}, or it has no log yet (`publr --as-admin branch list` names them)\n", .{ site.name, branch });
+            }
+
             return out.print("{s} has no log yet\n", .{site.name});
         }
 
@@ -959,6 +990,50 @@ fn logs(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     }
 
     try out.writeAll(text[start_at..]);
+}
+
+/// A page of a site here as a PNG (`commands/screenshot.zig`): the site named first, if one
+/// is, started if it was stopped.
+fn screenshot(
+    init: std.process.Init,
+    config: *const Config,
+    out: *std.Io.Writer,
+    rest: []const []const u8,
+    env: ?[]const u8,
+) !u8 {
+    const named = rest.len > 0 and rest[0].len > 0 and rest[0][0] != '/' and rest[0][0] != '-';
+    var site = try one(config, if (named) rest[0] else null);
+
+    if (env) |branch| {
+        // The same check a log's path has: a branch's slug, nothing else.
+        _ = try branch_log_path(config.arena, site, branch);
+    }
+
+    try server.start(config, &site, try versions.binary_for(config, site));
+
+    return screenshot_command.run(init, out, rest[@intFromBool(named)..], .{
+        .site_url = try server.site_url(config.arena, site),
+        .site_name = site.name,
+        .env = env,
+    });
+}
+
+/// `data/branches/<branch>/data/serve.log` in the site's folder; a name that is no branch's
+/// slug (lower-case letters, digits and `-`) is refused before it reaches a path.
+fn branch_log_path(arena: std.mem.Allocator, site: Site, branch: []const u8) ![]const u8 {
+    if (branch.len == 0 or branch.len > 64) {
+        return error.Usage;
+    }
+
+    for (branch) |char| {
+        const slug_char = std.ascii.isLower(char) or std.ascii.isDigit(char) or char == '-';
+
+        if (!slug_char) {
+            return error.Usage;
+        }
+    }
+
+    return std.fs.path.join(arena, &.{ site.folder, "data", "branches", branch, "data", server.log_name });
 }
 
 fn remove(init: std.process.Init, config: *Config, out: *std.Io.Writer, rest: []const []const u8) !void {
@@ -1195,6 +1270,7 @@ test {
     std.testing.refAllDecls(mcp_command);
     std.testing.refAllDecls(setup_command);
     std.testing.refAllDecls(skill_command);
+    std.testing.refAllDecls(screenshot_command);
     std.testing.refAllDecls(plugin_build_command);
     std.testing.refAllDecls(plugin_module_command);
     std.testing.refAllDecls(pack_command);

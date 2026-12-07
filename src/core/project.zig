@@ -306,19 +306,24 @@ fn make_admin(
     try sites_module.save(config, site.*);
 }
 
-/// The site made to speak `language` before anyone sets it up: its pack installed from the
-/// plugin server (the server started for that), then chosen as the site's language, so the
-/// setup page, if there is one, asks for the first account in it.
+/// The site made to speak `language` before anyone sets it up: its translations installed from
+/// the plugin server (the server started for that), then chosen as the site's language, so
+/// the setup page, if there is one, asks for the first account in it. A Publr with
+/// `plugin install_language` picks the packs itself (core's words, each plugin's); a release
+/// before it takes the one pack `language_<code>`.
 fn speak(config: *const Config, site: *Site, publr: []const u8, language: []const u8) !void {
     std.debug.assert(valid_language(language));
     std.debug.assert(site.folder.len > 0);
 
-    const pack = try std.fmt.allocPrint(config.arena, "language_{s}", .{language});
-
     try server.ensure_port(config, site);
     try server.start(config, site, publr);
 
-    const asked_text = try run(config, publr, site.folder, &.{ "--as-admin", "plugin", "install", "--name", pack });
+    const pack = try std.fmt.allocPrint(config.arena, "language_{s}", .{language});
+    const installing: []const []const u8 = if (installs_languages(config, publr, site.folder))
+        &.{ "--as-admin", "plugin", "install_language", "--locale", language }
+    else
+        &.{ "--as-admin", "plugin", "install", "--name", pack };
+    const asked_text = try run(config, publr, site.folder, installing);
     const Asked = struct {
         asked: []const u8,
     };
@@ -407,6 +412,22 @@ fn list_folder(config: *Config, folder: []const u8) !void {
 }
 
 /// A Publr command in `folder`; its output, or an error with it printed.
+/// Whether the Publr at `publr` has `plugin install_language`: its `--help` answers, which
+/// asks nothing of the site and prints nothing here.
+fn installs_languages(config: *const Config, publr: []const u8, folder: []const u8) bool {
+    std.debug.assert(publr.len > 0);
+    std.debug.assert(folder.len > 0);
+
+    const result = std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "plugin", "install_language", "--help" },
+        .cwd = .{
+            .path = folder,
+        },
+    }) catch return false;
+
+    return versions.succeeded(result.term);
+}
+
 pub fn run(
     config: *const Config,
     publr: []const u8,
