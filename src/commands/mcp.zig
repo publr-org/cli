@@ -84,6 +84,10 @@ const stand_ins = "{\"tools\":[{\"name\":\"setup\",\"description\":\"How to work
 const Local = struct {
     /// The folder the tool started this in.
     start: []const u8,
+    /// This agent window's session, named here once for as long as the tool runs this: every
+    /// message to the site carries it (`Mcp-Session-Id`), so the mode its person chooses holds
+    /// for this window only.
+    session: []const u8,
     sign_in: sign_in_module.SignIn,
     out: *std.Io.Writer,
     /// The tool's messages: read here too while the site asks its person something.
@@ -93,6 +97,7 @@ const Local = struct {
 const Site = struct {
     address: []const u8,
     token: []const u8,
+    session: []const u8,
 };
 
 /// The site to send to, or what to answer instead.
@@ -121,6 +126,7 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
 
     var local: Local = .{
         .start = try folder_module.start_folder(init.io, keep, named),
+        .session = try new_session(init.io, keep),
         .sign_in = .{
             .keep = keep,
         },
@@ -150,6 +156,19 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
     }
 
     return 0;
+}
+
+/// A new session's id: random, 32 hex digits.
+fn new_session(io: std.Io, keep: std.mem.Allocator) ![]const u8 {
+    var bytes: [16]u8 = undefined;
+
+    io.random(&bytes);
+
+    const id = try std.fmt.allocPrint(keep, "{x}", .{&bytes});
+
+    std.debug.assert(id.len == 32);
+
+    return id;
 }
 
 /// `--folder <path>`: the path, null without the flag, or (as the outer null) bad words.
@@ -422,6 +441,7 @@ fn approve_on_site(local: *Local, init: std.process.Init, asked: Asked, site: Si
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, mcp.route }),
         .payload = asked.text,
         .token = site.token,
+        .session = site.session,
     }, &approving, approving_event) catch |err| {
         const text = try std.fmt.allocPrint(arena, "Could not reach {s}: {t}", .{
             site.address,
@@ -530,6 +550,7 @@ fn reach(local: *Local, init: std.process.Init, ask: bool) !Reach {
             .site = .{
                 .address = address,
                 .token = kept.token,
+                .session = local.session,
             },
         };
     }
@@ -539,6 +560,7 @@ fn reach(local: *Local, init: std.process.Init, ask: bool) !Reach {
             .site = .{
                 .address = address,
                 .token = token,
+                .session = local.session,
             },
         },
         .waiting => |approve| .{
@@ -764,6 +786,7 @@ fn forward(init: std.process.Init, site: Site, text: []const u8) !remote.Reply {
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, mcp.route }),
         .payload = text,
         .token = site.token,
+        .session = site.session,
     });
 }
 
