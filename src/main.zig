@@ -183,7 +183,7 @@ fn run(init: std.process.Init) !u8 {
     var config = try Config.load(init.io, arena, init.environ_map);
 
     var words: []const []const u8 = args[1..];
-    const globals = try take_globals(&words);
+    const globals = try take_globals(arena, &words);
 
     if (words.len == 0) {
         return error.Usage;
@@ -274,9 +274,11 @@ fn run(init: std.process.Init) !u8 {
         .helper => try core.helper.serve(init),
         .router => try core.router.serve(init, rest),
         .login, .logout, .whoami => {
-            // `--site` names the address when the words do not.
-            const account = if (globals.site != null and rest.len == 0)
-                &[_][]const u8{ words[0], globals.site.? }
+            // `--site` names the address when the words do not; else, in a site's own
+            // folder, that site's.
+            const named = globals.site orelse if (rest.len == 0) try site_here(init, &config) else null;
+            const account = if (named != null and rest.len == 0)
+                &[_][]const u8{ words[0], named.? }
             else
                 words;
 
@@ -334,24 +336,43 @@ const Globals = struct {
 };
 
 /// The leading `--site <address>`, `--env <name>` and `--publr <release|path>`, in any order,
-/// taken off the words.
-fn take_globals(words: *[]const []const u8) !Globals {
+/// taken off the words, also from among the site's Publr's own leading flags (`--as-admin
+/// --env x`), which stay in their order.
+fn take_globals(arena: std.mem.Allocator, words: *[]const []const u8) !Globals {
     var globals: Globals = .{};
+    var kept: std.ArrayList([]const u8) = .empty;
+    var index: usize = 0;
 
-    while (words.len >= 2) {
-        const flag = words.*[0];
+    while (index + 1 < words.len and std.mem.startsWith(u8, words.*[index], "--")) {
+        const flag = words.*[index];
+        const value = words.*[index + 1];
 
         if (std.mem.eql(u8, flag, "--site") and globals.site == null) {
-            globals.site = words.*[1];
+            globals.site = value;
         } else if (std.mem.eql(u8, flag, "--env") and globals.env == null) {
-            globals.env = words.*[1];
+            globals.env = value;
         } else if (std.mem.eql(u8, flag, "--publr") and globals.publr == null) {
-            globals.publr = words.*[1];
+            globals.publr = value;
+        } else if (publr_valued(flag)) {
+            try kept.appendSlice(arena, &.{ flag, value });
+        } else if (std.mem.eql(u8, flag, "--as-admin")) {
+            try kept.append(arena, flag);
+            index += 1;
+            continue;
         } else {
             break;
         }
 
-        words.* = words.*[2..];
+        index += 2;
+    }
+
+    std.debug.assert(index <= words.len);
+
+    if (kept.items.len == 0) {
+        words.* = words.*[index..];
+    } else {
+        try kept.appendSlice(arena, words.*[index..]);
+        words.* = kept.items;
     }
 
     if (globals.site) |site| {
@@ -361,6 +382,37 @@ fn take_globals(words: *[]const []const u8) !Globals {
     }
 
     return globals;
+}
+
+/// The address of the site whose folder this is, or holds this one; null outside one, for
+/// one that names a site elsewhere (`.publr/site`), and for one never started (no port yet).
+fn site_here(init: std.process.Init, config: *const Config) !?[]const u8 {
+    if (try core.credentials.folder_site(init) != null) {
+        return null;
+    }
+
+    const here = try std.process.currentPathAlloc(init.io, config.arena);
+    const folder = try core.sites.around(init.io, config.arena, here) orelse return null;
+    const site = try core.sites.load(config, folder, folder);
+
+    if (site.local.port == 0) {
+        return null;
+    }
+
+    return try core.server.site_url(config.arena, site);
+}
+
+/// The site's Publr's own leading flags that take a value (`--as <who>`).
+fn publr_valued(flag: []const u8) bool {
+    const valued = [_][]const u8{ "--as", "--api", "--device", "--session" };
+
+    for (valued) |name| {
+        if (std.mem.eql(u8, name, flag)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /// `--env` with no site elsewhere, for `plugin module`, which reads a site elsewhere; a
@@ -880,6 +932,26 @@ fn path_of_address(word: []const u8) ?[]const u8 {
     }
 
     return null;
+}
+
+test "--env and --site are taken from among the site's Publr's leading flags" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var words: []const []const u8 = &.{ "--as-admin", "--env", "b", "--as", "a@b.c", "--site", "s", "branch", "list" };
+    const globals = try take_globals(arena_state.allocator(), &words);
+
+    try std.testing.expectEqualStrings("b", globals.env.?);
+    try std.testing.expectEqualStrings("s", globals.site.?);
+    try std.testing.expectEqual(@as(usize, 5), words.len);
+    try std.testing.expectEqualStrings("--as-admin", words[0]);
+    try std.testing.expectEqualStrings("a@b.c", words[2]);
+    try std.testing.expectEqualStrings("list", words[4]);
+
+    var plain: []const []const u8 = &.{ "--env", "b", "merge", "status" };
+    const only = try take_globals(arena_state.allocator(), &plain);
+
+    try std.testing.expectEqualStrings("b", only.env.?);
+    try std.testing.expectEqualStrings("merge", plain[0]);
 }
 
 test "a whole address opens at its path" {

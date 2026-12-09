@@ -364,7 +364,12 @@ fn logout(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8
 
 fn whoami(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8 {
     const site = try credentials.find(init, address) orelse {
-        return usage("not signed in there; name the address");
+        if (address) |named| {
+            std.debug.print("publr: not signed in to {s}; publr login {s}\n", .{ named, named });
+            return 2;
+        }
+
+        return usage("signed in to more than one site, or to none; name the address");
     };
 
     std.debug.assert(site.address.len > 0);
