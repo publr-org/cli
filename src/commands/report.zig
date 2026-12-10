@@ -115,6 +115,7 @@ pub fn run(
 
     // What the site's Publr says: its structure, its content anonymised, its log.
     var site_version: []const u8 = "";
+    var site_binary: Binary = .{};
     var content_records: u32 = 0;
     if (address != null or site_folder != null) {
         const publr = if (site_folder) |folder| blk: {
@@ -122,7 +123,10 @@ pub fn run(
             break :blk try core.versions.binary_for(config, site);
         } else null;
 
-        if (publr) |binary| site_version = version_of(init, arena, binary);
+        if (publr) |binary| {
+            site_version = version_of(init, arena, binary);
+            site_binary = try binary_of(init, arena, binary, home);
+        }
 
         const site: Site = .{
             .init = init,
@@ -183,6 +187,17 @@ pub fn run(
             .publr = site_version,
             .desktop = desktop_version(init, arena),
             .os = @tagName(@import("builtin").os.tag),
+        },
+        // A build of a work in progress prints the version it started from: which file ran,
+        // and when it was built, tell them apart.
+        .binaries = .{
+            .publr_command = try binary_of(
+                init,
+                arena,
+                try std.process.executablePathAlloc(init.io, arena),
+                home,
+            ),
+            .publr = site_binary,
         },
         .site = if (address) |a| a else if (site_folder) |f| std.fs.path.basename(f) else "",
         .elsewhere = address != null,
@@ -488,6 +503,31 @@ fn version_of(init: std.process.Init, arena: std.mem.Allocator, binary: []const 
         .argv = &.{ binary, "--version" },
     }) catch return "";
     return std.mem.trim(u8, result.stdout, " \r\n");
+}
+
+/// A program that ran: its file, the home folder written as `~`, and when it was built.
+const Binary = struct {
+    path: []const u8 = "",
+    built_ms: i64 = 0,
+};
+
+fn binary_of(
+    init: std.process.Init,
+    arena: std.mem.Allocator,
+    path: []const u8,
+    home: []const u8,
+) !Binary {
+    std.debug.assert(path.len > 0);
+
+    // Dropped error: a file that cannot be read is still named, with no time.
+    const stat = std.Io.Dir.cwd().statFile(init.io, path, .{}) catch return .{
+        .path = try redact(arena, path, home),
+    };
+
+    return .{
+        .path = try redact(arena, path, home),
+        .built_ms = @intCast(@divFloor(stat.mtime.nanoseconds, std.time.ns_per_ms)),
+    };
 }
 
 /// Publr Desktop's version, when it is in Applications.
