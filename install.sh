@@ -13,6 +13,8 @@
 #   PUBLR_VERSION=v0.1.0      a release of the command (default: latest)
 #   PUBLR_BINARY=<file>       a publr command you built, copied instead of downloaded
 #   PUBLR_FIRST_SITE=<name>   a first site made right after, in ~/Publr
+#   PUBLR_FETCH=0             no Publr release fetched now (the first `publr new` does)
+# Nothing is asked: it runs piped into sh, from an agent as from a person.
 # Run again to update the command; sites and the Publr releases they run stay as they are.
 # With Publr Desktop installed it adds nothing: Desktop carries the command and updates it,
 # and ~/.local/bin/publr is made a link to Desktop's if it is not one already.
@@ -95,27 +97,41 @@ else
 fi
 
 # On the PATH from the next terminal on: the line added to the shell's profile once, as
-# other installers do. This terminal is told how to use it now.
+# other installers do. A shell already open (an agent's, usually: it runs the next command
+# in the same one) does not read it, so it is told to call the command by its full path.
+publr="publr"
 case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *)
+        publr="$bin_dir/publr"
+        line="export PATH=\"$bin_dir:\$PATH\""
         case "${SHELL:-}" in
             */zsh)  profile="$HOME/.zshrc" ;;
             */bash) profile="$HOME/.bashrc" ;;
-            *)      profile="" ;;
+            */fish) profile="$HOME/.config/fish/conf.d/publr.fish"; line="fish_add_path \"$bin_dir\"" ;;
+            *)      profile="$HOME/.profile" ;;
         esac
-        line="export PATH=\"$bin_dir:\$PATH\""
-        if [ -n "$profile" ]; then
-            if ! grep -qsF "$line" "$profile"; then
-                printf '\n# publr\n%s\n' "$line" >> "$profile"
-                echo "publr: added $bin_dir to your PATH in $profile"
-            fi
+        if grep -qsF "$line" "$profile"; then
+            :
+        elif mkdir -p "$(dirname "$profile")" 2>/dev/null &&
+            printf '\n# publr\n%s\n' "$line" >> "$profile" 2>/dev/null; then
+            echo "publr: added $bin_dir to your PATH in $profile"
         else
-            echo "publr: add this line to your shell's profile to use publr anywhere:"
+            echo "publr: $profile could not be written; add this line to your shell's profile:"
             echo "  $line"
         fi
+        echo "publr: new terminals find \`publr\`; this one does not yet: run it as $publr"
         ;;
 esac
+
+# The Publr release a new site runs, fetched now, so the install is the one step that needs
+# the network: every step after it (`publr new`, building, running the site) works offline.
+# PUBLR_FETCH=0 leaves it to the first `publr new`.
+if [ "${PUBLR_FETCH:-1}" != "0" ]; then
+    if ! "$bin_dir/publr" versions fetch; then
+        echo "publr: no Publr release fetched yet; the first \`publr new\` fetches it"
+    fi
+fi
 
 site="${PUBLR_FIRST_SITE:-}"
 if [ -n "$site" ] && [ "$site" != "-" ]; then
@@ -128,5 +144,8 @@ else
     fi
     echo
     echo "Next:"
-    echo "  publr new <name>        # a site in ~/Publr, started and opened"
+    echo "  $publr new <name> --for \"<what the site is for>\""
+    echo "      a site in ~/Publr, started and opened, with the presets and plugins that fit"
+    echo "  then, in its folder: $publr agents"
+    echo "      how to build on it"
 fi

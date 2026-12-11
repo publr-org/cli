@@ -1,0 +1,9 @@
+{
+  "name": "build-on-publr",
+  "description": "Build sites and apps on Publr: installs the publr command when missing and hands over to the skill and guide it carries",
+  "version": "0.3.4",
+  "author": { "name": "Publr", "url": "https://publr.org" },
+  "homepage": "https://publr.app/agents",
+  "repository": "https://github.com/publr-org/cli",
+  "license": "Apache-2.0"
+}

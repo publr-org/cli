@@ -23,6 +23,17 @@ cd ~/Publr/shop && publr content list    handed on to the site's Publr
 Install: `brew install publr-org/tap/publr`, `curl -fsSL https://publr.dev/install.sh | sh`,
 or Publr Desktop, which carries the same command and puts it on the PATH when it starts.
 
+For agents: `publr.app/agents` and `publr.app/llms.txt` (in the website, `site/apps/www`)
+send an agent to the command, which carries the skill (`skills/build-on-publr/`, printed by
+`publr skill`, written into every site's folder) and its Publr's guide (`publr agents`).
+Skill directories carry a stub of it instead (`plugin/skills/build-on-publr/`) that installs
+the command and hands over to `publr skill`, so no listing falls behind a release:
+
+```
+/plugin install build-on-publr --marketplace publr-org/cli     Claude Code
+npx skills add publr-org/cli                                   skills.sh, for most agents
+```
+
 Config lives in `~/Library/Application Support/Publr` (macOS) or `~/.config/publr`
 (`$PUBLR_CONFIG` overrides): `config.zon`, the releases kept (`versions/`), the sign-on key
 every local site trusts, the helper's log. The helper (signing a site's admin in again when

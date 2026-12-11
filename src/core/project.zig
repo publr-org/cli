@@ -94,6 +94,16 @@ fn zone_in(text: []const u8) ?[]const u8 {
         return null;
     }
 
+    // UTC under its other names (`Etc/UTC` is what a fresh Linux machine or container
+    // links to): Publr knows it as `UTC`.
+    const utc_names = [_][]const u8{ "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu", "Etc/GMT", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "Etc/Greenwich", "UCT", "Universal", "Zulu", "GMT", "GMT0", "Greenwich" };
+
+    for (utc_names) |utc_name| {
+        if (std.mem.eql(u8, name, utc_name)) {
+            return "UTC";
+        }
+    }
+
     return if (valid_time_zone(name)) name else null;
 }
 
@@ -477,6 +487,12 @@ pub fn run(
     }
 
     return result.stdout;
+}
+
+test "UTC under its other names is UTC" {
+    try std.testing.expectEqualStrings("UTC", zone_in("/usr/share/zoneinfo/Etc/UTC").?);
+    try std.testing.expectEqualStrings("UTC", zone_in("Etc/UTC").?);
+    try std.testing.expectEqualStrings("Europe/Warsaw", zone_in("/usr/share/zoneinfo/Europe/Warsaw").?);
 }
 
 test "time zones by their names" {

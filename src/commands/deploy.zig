@@ -144,11 +144,25 @@ pub fn run(
         return 1;
     }
 
-    const token = try cloud_login.token_for(init, options.dashboard, cloud_login.token_variable) orelse {
-        std.debug.print("publr deploy: not signed in to {s}; run `publr cloud login`\n", .{
-            options.dashboard,
-        });
-        return 1;
+    // The account is asked for here, at Put it live, and nowhere before: not signed in yet,
+    // the person approves this computer in the browser now (signing up with Google or GitHub
+    // if they have no account) and the deploy goes on.
+    const token = try cloud_login.token_for(init, options.dashboard, cloud_login.token_variable) orelse blk: {
+        if (options.json) {
+            std.debug.print("publr deploy: not signed in to {s}; run `publr cloud login`\n", .{
+                options.dashboard,
+            });
+            return 1;
+        }
+
+        try out.print("Putting it live needs a Publr Cloud account (free at .publr.app).\n", .{});
+
+        if (try cloud_login.run(init, out, options.dashboard) != 0) {
+            return 1;
+        }
+
+        break :blk try cloud_login.token_for(init, options.dashboard, cloud_login.token_variable) orelse
+            return error.NotSignedIn;
     };
     // A site behind Cloud's release goes up on it: moved first, as the first step.
     options.update_first = version.state == .update_available;

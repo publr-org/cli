@@ -15,6 +15,22 @@ pub const Input = struct {
     placeholder: []const u8 = "",
     required: bool = false,
     multiline: bool = false,
+    /// How the agent's first message says the answer: `{answer}` is where it goes.
+    said: []const u8 = answer_mark,
+};
+
+/// Where an answer goes in an input's `said`.
+pub const answer_mark = "{answer}";
+
+/// One question as Publr's `preset list` asks it; read into an `Input`.
+const Question = struct {
+    name: []const u8,
+    label: []const u8,
+    /// `words` (several lines), `line` or `address`.
+    kind: []const u8 = "line",
+    required: bool = false,
+    placeholder: []const u8 = "",
+    said: []const u8 = answer_mark,
 };
 
 /// The person's answer to one input.
@@ -67,14 +83,33 @@ pub fn list(config: *const Config) ![]const Entry {
     });
 
     if (!versions.succeeded(result.term)) {
+        // A release before presets has none to offer: nothing failed.
+        if (std.mem.indexOf(u8, result.stderr, "unknown command") != null) {
+            return error.NoPresets;
+        }
+
         std.debug.print("publr: `publr presets` failed:\n{s}\n", .{result.stderr});
         return error.NoPresets;
     }
 
-    const List = struct {
-        presets: []const Entry,
+    return read_list(config.arena, result.stdout);
+}
+
+/// The presets in `preset list`'s answer, each question read as an input.
+pub fn read_list(arena: std.mem.Allocator, text: []const u8) ![]const Entry {
+    const Listed = struct {
+        name: []const u8,
+        label: []const u8,
+        description: []const u8 = "",
+        app: []const u8 = "",
+        plugins: []const []const u8 = &.{},
+        steps: []const []const u8 = &.{},
+        questions: []const Question = &.{},
     };
-    const parsed = try std.json.parseFromSliceLeaky(List, config.arena, result.stdout, .{
+    const List = struct {
+        presets: []const Listed,
+    };
+    const parsed = try std.json.parseFromSliceLeaky(List, arena, text, .{
         .ignore_unknown_fields = true,
     });
 
@@ -82,7 +117,56 @@ pub fn list(config: *const Config) ![]const Entry {
         return error.NoPresets;
     }
 
-    return parsed.presets;
+    const entries = try arena.alloc(Entry, parsed.presets.len);
+
+    for (parsed.presets, entries) |listed, *entry| {
+        const inputs = try arena.alloc(Input, listed.questions.len);
+
+        for (listed.questions, inputs) |question, *input| {
+            input.* = .{
+                .name = question.name,
+                .label = question.label,
+                .placeholder = question.placeholder,
+                .required = question.required,
+                .multiline = std.mem.eql(u8, question.kind, "words"),
+                .said = question.said,
+            };
+        }
+
+        entry.* = .{
+            .name = listed.name,
+            .label = listed.label,
+            .description = listed.description,
+            .inputs = inputs,
+            .app = listed.app,
+            .plugins = listed.plugins,
+            .steps = listed.steps,
+        };
+    }
+
+    return entries;
+}
+
+/// The person's words for the agent's first message (`ask`): each answer as its input's
+/// `said` puts it, in the preset's order, joined by commas; unknown names left out.
+pub fn ask_of(arena: std.mem.Allocator, inputs: []const Input, answers: []const Answer) ![]const u8 {
+    var words: std.ArrayList(u8) = .empty;
+
+    for (inputs) |input| {
+        for (answers) |answer| {
+            if (!std.mem.eql(u8, answer.name, input.name) or answer.value.len == 0) {
+                continue;
+            }
+
+            if (words.items.len > 0) {
+                try words.appendSlice(arena, ", ");
+            }
+
+            try words.appendSlice(arena, try std.mem.replaceOwned(u8, arena, input.said, answer_mark, answer.value));
+        }
+    }
+
+    return words.items;
 }
 
 /// `preset` added to `site` with the person's answers (any may be left out), through the
@@ -92,14 +176,59 @@ pub fn apply(config: *const Config, site: Site, preset: []const u8, answers: []c
     std.debug.assert(site.folder.len > 0);
 
     const publr = try versions.binary_for(config, site);
-    const sent = try std.json.Stringify.valueAlloc(config.arena, answers, .{});
-    const words = [_][]const u8{ "--as-admin", "preset", "apply", "--preset", preset, "--answers", sent };
-    const args: []const []const u8 = if (answers.len > 0) &words else words[0..5];
+    // What the preset asks, from the Publr the site runs, says how each answer is put.
+    var inputs: []const Input = &.{};
+
+    if (answers.len > 0) {
+        const listed = try project.run(config, publr, site.folder, &.{ "--as-admin", "preset", "list" });
+
+        for (try read_list(config.arena, listed)) |entry| {
+            if (std.mem.eql(u8, entry.name, preset)) {
+                inputs = entry.inputs;
+            }
+        }
+    }
+
+    const ask = try ask_of(config.arena, inputs, answers);
+    const words = [_][]const u8{ "--as-admin", "preset", "apply", "--preset", preset, "--ask", ask };
+    const args: []const []const u8 = if (ask.len > 0) &words else words[0..5];
     const text = try project.run(config, publr, site.folder, args);
 
     return std.json.parseFromSliceLeaky(Applied, config.arena, text, .{
         .ignore_unknown_fields = true,
     });
+}
+
+test "Publr's questions read as inputs, answers put as each says" {
+    const text =
+        \\{ "presets": [ { "name": "move", "label": "Move my site", "questions": [
+        \\  { "name": "address", "label": "Its address", "kind": "address", "said": "the old site is at {answer}" },
+        \\  { "name": "built_with", "label": "Built with", "kind": "words", "said": "it is built with {answer}" } ] } ] }
+    ;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const entries = try read_list(arena.allocator(), text);
+
+    try std.testing.expectEqual(@as(usize, 2), entries[0].inputs.len);
+    try std.testing.expect(entries[0].inputs[1].multiline);
+
+    const ask = try ask_of(arena.allocator(), entries[0].inputs, &.{
+        .{
+            .name = "built_with",
+            .value = "WordPress",
+        },
+        .{
+            .name = "address",
+            .value = "https://bakery.pl",
+        },
+        .{
+            .name = "nothing",
+            .value = "x",
+        },
+    });
+
+    try std.testing.expectEqualStrings("the old site is at https://bakery.pl, it is built with WordPress", ask);
 }
 
 test "an answer read as Publr writes it, unknown fields left aside" {

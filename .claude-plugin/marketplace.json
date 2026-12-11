@@ -1,11 +1,12 @@
 {
   "name": "publr",
   "owner": { "name": "Publr", "url": "https://publr.org" },
+  "description": "Publr's skill for agents: build sites and apps with the publr command",
   "plugins": [
     {
       "name": "build-on-publr",
-      "source": "./",
-      "description": "How to build on Publr: where each need goes, what never to do, and when core may change"
+      "source": "./plugin",
+      "description": "Build sites and apps on Publr: installs the publr command when missing and hands over to the skill and guide it carries"
     }
   ]
 }
