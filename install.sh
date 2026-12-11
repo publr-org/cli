@@ -102,6 +102,11 @@ site="${PUBLR_FIRST_SITE:-}"
 if [ -n "$site" ] && [ "$site" != "-" ]; then
     "$bin_dir/publr" new "$site"
 else
+    # Publr Desktop offered in the command's words, when it is missing and there is a
+    # screen (`publr new` offers it itself).
+    if [ -z "${desktop_publr:-}" ]; then
+        "$bin_dir/publr" desktop invite || true
+    fi
     echo
     echo "Next:"
     echo "  publr new <name>        # a site in ~/Publr, started and opened"

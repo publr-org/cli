@@ -69,6 +69,9 @@ const usage =
     \\                             cannot open it (--check: only say; --yes: agree to what is
     \\                             kept aside; --all: every site)
     \\  publr desktop [<name>]     Publr Desktop opened
+    \\    desktop install [<name>]   the newest Publr Desktop put in Applications with no
+    \\                               window, then opened (installed already: opened)
+    \\    desktop invite             the words to ask the person in, when Desktop is missing
     \\  publr config               where sites go and which folders hold them
     \\    config folder <path>       the default folder
     \\    config folders add|remove <path>
@@ -268,7 +271,7 @@ fn run(init: std.process.Init) !u8 {
         .rm => try remove(init, &config, out, rest),
         .rename => return rename_site(&config, out, rest),
         .upgrade => return upgrade_of(&config, out, rest),
-        .desktop => try desktop(init, &config, rest),
+        .desktop => try desktop(init, &config, out, rest),
         .config => try configure(&config, out, rest),
         .versions => try versions_command(&config, out, rest),
         .helper => try core.helper.serve(init),
@@ -543,6 +546,14 @@ fn hand_on(
         }
     }
 
+    // The guide is the site's Publr's; what this computer has is the command's to say.
+    if (std.mem.eql(u8, words[0], "agents")) {
+        var buffer: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+
+        try this_computer(init, config, &stdout.interface);
+        try stdout.interface.flush();
+    }
     const err = std.process.replace(init.io, .{
         .argv = argv.items,
     });
@@ -551,6 +562,30 @@ fn hand_on(
     return err;
 }
 
+/// Which `publr` runs and whether Publr Desktop is installed, ahead of `publr agents`'
+/// guide; the invitation when Desktop is missing and there is a screen.
+fn this_computer(init: std.process.Init, config: *const Config, out: *std.Io.Writer) !void {
+    const self_path = try std.process.executablePathAlloc(init.io, config.arena);
+    const bundle = try core.desktop.installed(init.io, config.arena, config.environ);
+
+    try out.print("# This computer\n\n", .{});
+
+    if (core.desktop.origin(config.environ, self_path)) |from| {
+        try out.print("- This `publr`: {s} ({s}), version {s}\n", .{ self_path, from, version });
+    } else {
+        try out.print("- This `publr`: {s}, version {s}\n", .{ self_path, version });
+    }
+
+    if (bundle) |path| {
+        try out.print("- Publr Desktop: installed, {s}\n\n", .{path});
+    } else if (builtin.os.tag == .macos) {
+        try out.print("- Publr Desktop: not installed\n", .{});
+        try invite(config, out);
+        try out.print("\n", .{});
+    } else {
+        try out.print("- Publr Desktop: not on this system (macOS only for now)\n\n", .{});
+    }
+}
 /// The sites named, the site around this folder when none is, or every site for `--all`.
 fn many(config: *const Config, rest: []const []const u8) ![]Site {
     const sites = try Sites.find(config);
@@ -725,6 +760,7 @@ fn new(
         try out.print("  zone   {s}\n", .{zone});
     }
 
+    try invite(config, out);
     try out.flush();
     try browse(init, try core.sign_on.entry(config, &site, publr, "/admin"));
 }
@@ -1154,9 +1190,25 @@ fn confirmed(init: std.process.Init, name: []const u8, trash: []const u8) !bool 
     return std.ascii.eqlIgnoreCase(answer, "y") or std.ascii.eqlIgnoreCase(answer, "yes");
 }
 
-/// Publr Desktop opened, on a site when one is named.
-fn desktop(init: std.process.Init, config: *const Config, rest: []const []const u8) !void {
-    if (rest.len > 1) {
+/// `publr desktop [<name>]`: Publr Desktop opened, on a site when one is named.
+/// `publr desktop install [<name>]`: the newest release put in Applications with no window,
+/// then opened the same way. `publr desktop invite`: the words to ask the person in, when
+/// Desktop is not installed and this computer has a screen; nothing otherwise.
+fn desktop(init: std.process.Init, config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !void {
+    const word = if (rest.len > 0) rest[0] else "";
+
+    if (std.mem.eql(u8, word, "invite")) {
+        if (rest.len > 1) {
+            return error.Usage;
+        }
+
+        return invite(config, out);
+    }
+
+    const install = std.mem.eql(u8, word, "install");
+    const names = if (install) rest[1..] else rest;
+
+    if (names.len > 1) {
         return error.Usage;
     }
 
@@ -1165,21 +1217,114 @@ fn desktop(init: std.process.Init, config: *const Config, rest: []const []const 
         return error.NoDesktop;
     }
 
-    var argv: std.ArrayList([]const u8) = .empty;
-
-    try argv.appendSlice(config.arena, &.{ "open", "-a", "Publr Desktop" });
-
-    if (rest.len == 1) {
-        const site = try one(config, rest[0]);
-
-        try argv.appendSlice(config.arena, &.{ "--args", "--open", site.folder });
+    // The site first: a name that is not one stops before anything is downloaded. Desktop
+    // opens on it once it takes a link for a site.
+    if (names.len == 1) {
+        _ = try one(config, names[0]);
     }
 
-    var child = try std.process.spawn(init.io, .{
-        .argv = argv.items,
-    });
+    const bundle = try core.desktop.installed(config.io, config.arena, config.environ) orelse blk: {
+        if (!install) {
+            try out.print("Publr Desktop is not installed; `publr desktop install` installs it.\n", .{});
+            return error.NoDesktop;
+        }
 
-    _ = try child.wait(init.io);
+        break :blk try install_desktop(config, out);
+    };
+
+    if (install) {
+        try out.print("Publr Desktop is in {s}\n", .{bundle});
+    }
+
+    try out.flush();
+
+    if (!open_app(init, bundle)) {
+        std.debug.print("publr: Publr Desktop could not be opened here; open it from {s}\n", .{bundle});
+        return error.NoDesktop;
+    }
+}
+
+/// The Desktop at `bundle` opened, or brought forward. Its own path, not its name: one just
+/// copied in is not known to macOS by name yet.
+fn open_app(init: std.process.Init, bundle: []const u8) bool {
+    var child = std.process.spawn(init.io, .{
+        .argv = &.{ "/usr/bin/open", bundle },
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+
+    return versions.succeeded(child.wait(init.io) catch return false);
+}
+
+/// The newest Desktop, downloaded, checked against its signed checksums and Publr's
+/// Developer ID, and copied into `/Applications` (`~/Applications` when this account cannot
+/// write there) with no window: its path.
+fn install_desktop(config: *const Config, out: *std.Io.Writer) ![]const u8 {
+    const io = config.io;
+    const arena = config.arena;
+    const cwd = std.Io.Dir.cwd();
+    const applications = blk: {
+        if (cwd.access(io, "/Applications", .{
+            .write = true,
+        })) |_| {
+            break :blk "/Applications";
+        } else |_| {}
+
+        const home = config.environ.get("HOME") orelse return error.NoHome;
+        const home_applications = try std.fs.path.join(arena, &.{ home, "Applications" });
+
+        try cwd.createDirPath(io, home_applications);
+        try out.print("/Applications is not writable by this account: installing in {s}\n", .{home_applications});
+        break :blk home_applications;
+    };
+    const bundle = try std.fs.path.join(arena, &.{ applications, core.desktop.app_name });
+    const release = try core.desktop.newest(io, arena, config.environ);
+
+    try out.print("downloading Publr Desktop {s}\n", .{release});
+    try out.flush();
+
+    const image = try core.desktop.download(io, arena, config.environ, release);
+    const work = try core.desktop.sibling(arena, bundle, ".install");
+    const fresh = try core.desktop.sibling(arena, bundle, ".new");
+    var unsupported: ?core.desktop.Unsupported = null;
+
+    core.desktop.unpack(io, arena, image, work, fresh, &unsupported) catch |err| {
+        if (unsupported) |u| {
+            std.debug.print("publr: Publr Desktop {s} needs macOS {d}.{d}; this Mac has {d}.{d}\n", .{
+                release, u.needs.major, u.needs.minor, u.has.major, u.has.minor,
+            });
+        }
+
+        return err;
+    };
+    errdefer cwd.deleteTree(io, fresh) catch {};
+
+    try cwd.rename(fresh, cwd, bundle, io);
+
+    return bundle;
+}
+
+/// The invitation, for the agent to ask the person in, with what a yes runs; only when
+/// Desktop is missing and someone sits at this computer's screen.
+fn invite(config: *const Config, out: *std.Io.Writer) !void {
+    if (!core.desktop.has_screen(config.environ)) {
+        return;
+    }
+
+    if (try core.desktop.installed(config.io, config.arena, config.environ) != null) {
+        return;
+    }
+
+    try out.print(
+        \\
+        \\Publr Desktop is not installed. Ask the person, in these words:
+        \\
+        \\{s}
+        \\
+        \\Yes: `publr desktop install` (in a site's folder, or with its name, it opens on that site).
+        \\No: carry on with the command alone.
+        \\
+    , .{core.desktop.invitation});
 }
 
 fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !void {
