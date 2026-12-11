@@ -132,12 +132,24 @@ const pack_wait_s_max: u32 = 120;
 /// A new project named `name` in the default folder: made, set up, started.
 /// `self_path` is the command itself, to start the helper with.
 pub fn new(config: *Config, name: []const u8, self_path: []const u8, options: Options) !Site {
+    const folder = try place(config, name, options);
+
+    return finish(config, folder, config.folder, self_path, options);
+}
+
+/// The first half of `new`: the folder made in the default folder with its release pinned, so
+/// the site is listed (Desktop can open its tab) before the release is fetched. `finish` does
+/// the rest, with the default folder as the entry.
+pub fn place(config: *Config, name: []const u8, options: Options) ![]const u8 {
     std.debug.assert(sites_module.valid_name(name));
 
     const folder = try std.fs.path.join(config.arena, &.{ config.folder, name });
 
     std.Io.Dir.cwd().access(config.io, folder, .{}) catch |err| switch (err) {
-        error.FileNotFound => return make(config, folder, config.folder, self_path, options),
+        error.FileNotFound => {
+            try lay(config, folder, options);
+            return folder;
+        },
         else => return err,
     };
 
@@ -177,17 +189,13 @@ pub fn init(config: *Config, folder: []const u8, self_path: []const u8, options:
     }
 
     try list_folder(config, folder);
+    try lay(config, folder, options);
 
-    return make(config, folder, entry, self_path, options);
+    return finish(config, folder, entry, self_path, options);
 }
 
-fn make(
-    config: *Config,
-    folder: []const u8,
-    entry: []const u8,
-    self_path: []const u8,
-    options: Options,
-) !Site {
+/// `folder` made with its release pinned: a site the list shows, not yet set up or started.
+fn lay(config: *Config, folder: []const u8, options: Options) !void {
     const name = std.fs.path.basename(folder);
     const version = try pick(config, options.publr);
     const cwd = std.Io.Dir.cwd();
@@ -204,7 +212,17 @@ fn make(
     if (options.admin_only) {
         try cwd.createDirPath(config.io, try std.fs.path.join(config.arena, &.{ folder, "apps" }));
     }
+}
 
+/// The second half of a new project, `lay` done: its release fetched, its time zone,
+/// language and first admin set, its server started.
+pub fn finish(
+    config: *Config,
+    folder: []const u8,
+    entry: []const u8,
+    self_path: []const u8,
+    options: Options,
+) !Site {
     var site = try sites_module.load(config, folder, entry);
     const publr = try versions.binary_for(config, site);
 

@@ -740,7 +740,11 @@ fn new(
         }
     }
 
-    var site = try core.project.new(config, chosen, self_path, options);
+    // The folder first, its tab open in Desktop ("Starting…") while its release is fetched
+    // and its server started.
+    const folder = try core.project.place(config, chosen, options);
+    const shown = try show_in_desktop(init, config, out, folder, true);
+    var site = try core.project.finish(config, folder, config.folder, self_path, options);
 
     try out.print("created {s} in {s}\n", .{ site.name, site.folder });
 
@@ -762,7 +766,10 @@ fn new(
 
     try invite(config, out);
     try out.flush();
-    try browse(init, try core.sign_on.entry(config, &site, publr, "/admin"));
+
+    if (shown != .opened) {
+        _ = try show_link(init, out, shown, try core.sign_on.entry(config, &site, publr, "/admin"));
+    }
 }
 
 /// The kinds of app a new project may start with, from the Publr it would run.
@@ -1038,7 +1045,19 @@ fn open(
         return out.print("{s}\n", .{link});
     }
 
-    try browse(init, link);
+    // The site's tab in Desktop, unless a page of it was asked for: that is the browser's.
+    const shown: Shown = if (std.mem.eql(u8, back, "/admin"))
+        try show_in_desktop(init, config, out, site.folder, false)
+    else
+        .absent;
+
+    if (shown == .opened) {
+        return out.print("opened {s} in Publr Desktop\n", .{site.name});
+    }
+
+    if (!try show_link(init, out, shown, link)) {
+        return;
+    }
 
     const origin = if (std.mem.startsWith(u8, back, "/admin"))
         try server.admin_origin(config.arena, site)
@@ -1046,6 +1065,126 @@ fn open(
         try server.site_url(config.arena, site);
 
     try out.print("opened {s}{s}\n", .{ origin, back });
+}
+
+/// How a site was shown in Publr Desktop.
+const Shown = enum {
+    /// Its tab is open in Desktop.
+    opened,
+    /// Desktop is not installed, or not offered here (not macOS): the browser it is.
+    absent,
+    /// No one at this computer's screen (over SSH): nothing can open.
+    no_screen,
+    /// Desktop is installed and did not open: an AI tool's sandbox refused to start it, say.
+    refused,
+};
+
+/// The site in `folder` opened in Publr Desktop, on its tab, whether Desktop runs or not.
+/// `starting`: the command is starting the site, its tab waits for it.
+fn show_in_desktop(
+    init: std.process.Init,
+    config: *const Config,
+    out: *std.Io.Writer,
+    folder: []const u8,
+    starting: bool,
+) !Shown {
+    std.debug.assert(std.fs.path.isAbsolute(folder));
+
+    // Tests open nothing, Desktop included.
+    if (builtin.os.tag != .macos or init.environ_map.get("PUBLR_NO_BROWSER") != null) {
+        return .absent;
+    }
+
+    const bundle = try core.desktop.installed(config.io, config.arena, config.environ) orelse return .absent;
+
+    if (!core.desktop.has_screen(config.environ)) {
+        return .no_screen;
+    }
+
+    try out.flush();
+
+    return if (try open_in_desktop(init, config, bundle, folder, starting)) .opened else .refused;
+}
+
+/// `publr://open?folder=<folder>` handed to the Desktop at `bundle`: macOS starts it when it
+/// is not running and gives the link to it either way. False when it did not open.
+fn open_in_desktop(
+    init: std.process.Init,
+    config: *const Config,
+    bundle: []const u8,
+    folder: []const u8,
+    starting: bool,
+) !bool {
+    var link: std.Io.Writer.Allocating = .init(config.arena);
+
+    try link.writer.writeAll("publr://open?folder=");
+    try std.Uri.Component.percentEncode(&link.writer, folder, unreserved);
+
+    if (starting) {
+        try link.writer.writeAll("&starting=1");
+    }
+
+    // Its path, not its name: one just copied in is not known to macOS by name yet.
+    var child = std.process.spawn(init.io, .{
+        .argv = &.{ "/usr/bin/open", "-a", bundle, link.written() },
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+
+    return versions.succeeded(child.wait(init.io) catch return false);
+}
+
+fn unreserved(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~' or c == '/';
+}
+
+/// `link` (a one-use sign-in) in the browser when nothing opened in Desktop; with no screen
+/// here, or Desktop or the browser refused, said so with the link printed. True when the
+/// browser opened it.
+fn show_link(init: std.process.Init, out: *std.Io.Writer, shown: Shown, link: []const u8) !bool {
+    std.debug.assert(shown != .opened);
+
+    switch (shown) {
+        .opened => unreachable,
+        .no_screen => {
+            try out.print("No screen here to open Publr Desktop on; open this link on this computer:\n  {s}\n", .{link});
+            return false;
+        },
+        .refused => {
+            try out.print("Publr Desktop did not open from here (an AI tool's sandbox may stop it: " ++
+                "allow `publr desktop` to run); open this link:\n  {s}\n", .{link});
+            return false;
+        },
+        .absent => {
+            if (!browser_here(init.environ_map)) {
+                try out.print("No screen here to open a browser on; open this link on this computer:\n  {s}\n", .{link});
+                return false;
+            }
+
+            if (browse(init, link)) |_| {
+                return true;
+            } else |_| {
+                try out.print("The browser did not open from here; open this link:\n  {s}\n", .{link});
+                return false;
+            }
+        },
+    }
+}
+
+/// Whether a browser can open in front of someone here: not over SSH, and on Linux a display
+/// to open on.
+fn browser_here(environ: *const std.process.Environ.Map) bool {
+    for ([_][]const u8{ "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY" }) |name| {
+        if (environ.get(name) != null) {
+            return false;
+        }
+    }
+
+    if (builtin.os.tag == .macos) {
+        return true;
+    }
+
+    return environ.get("DISPLAY") != null or environ.get("WAYLAND_DISPLAY") != null;
 }
 
 pub fn browse(init: std.process.Init, link: []const u8) !void {
@@ -1065,7 +1204,9 @@ pub fn browse(init: std.process.Init, link: []const u8) !void {
         .stderr = .ignore,
     });
 
-    _ = try child.wait(init.io);
+    if (!versions.succeeded(try child.wait(init.io))) {
+        return error.NotOpened;
+    }
 }
 
 /// The end of a site's server log, or of one of its branches' (`--env <branch>`), whose
@@ -1217,12 +1358,11 @@ fn desktop(init: std.process.Init, config: *const Config, out: *std.Io.Writer, r
         return error.NoDesktop;
     }
 
-    // The site first: a name that is not one stops before anything is downloaded. Desktop
-    // opens on it once it takes a link for a site.
-    if (names.len == 1) {
-        _ = try one(config, names[0]);
-    }
-
+    // The site first: a name that is not one stops before anything is downloaded.
+    const folder: ?[]const u8 = if (names.len == 1)
+        (try one(config, names[0])).folder
+    else
+        try core.sites.around(config.io, config.arena, try std.process.currentPathAlloc(config.io, config.arena));
     const bundle = try core.desktop.installed(config.io, config.arena, config.environ) orelse blk: {
         if (!install) {
             try out.print("Publr Desktop is not installed; `publr desktop install` installs it.\n", .{});
@@ -1238,8 +1378,20 @@ fn desktop(init: std.process.Init, config: *const Config, out: *std.Io.Writer, r
 
     try out.flush();
 
-    if (!open_app(init, bundle)) {
-        std.debug.print("publr: Publr Desktop could not be opened here; open it from {s}\n", .{bundle});
+    if (!core.desktop.has_screen(config.environ)) {
+        std.debug.print("publr: no screen here to open Publr Desktop on; `publr open --print` gives a site's sign-in link\n", .{});
+        return if (install) {} else error.NoDesktop;
+    }
+
+    // On the site: its link, which a running Desktop takes too (it drops arguments).
+    const opened = if (folder) |path|
+        try open_in_desktop(init, config, bundle, path, false)
+    else
+        open_app(init, bundle);
+
+    if (!opened) {
+        std.debug.print("publr: Publr Desktop did not open from here (an AI tool's sandbox may stop it: " ++
+            "allow `publr desktop` to run); open it from {s}\n", .{bundle});
         return error.NoDesktop;
     }
 }
