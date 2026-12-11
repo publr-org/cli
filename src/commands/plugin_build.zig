@@ -372,7 +372,7 @@ pub fn run(
         return install_there(init, site, env, request.name, plan.module);
     }
 
-    return install_here(init, config, publr, runs_in, request.name, plan.module);
+    return install_here(init, config, publr, runs_in, env, request.name, plan.module);
 }
 
 fn newest_kept(config: *const Config) ![]const u8 {
@@ -524,6 +524,7 @@ fn install_here(
     config: *const Config,
     publr: []const u8,
     folder: []const u8,
+    env: ?[]const u8,
     name: []const u8,
     module: []const u8,
 ) !u8 {
@@ -552,6 +553,11 @@ fn install_here(
 
     const added = try publr_output(init, config, publr, folder, &.{ "--as-admin", "plugin", "add", "--file", module }) orelse return 1;
     const update = std.mem.indexOf(u8, added, "\"update\": true") != null;
+    // An agent switches it on as its device: what only a person may allow is asked of them.
+    if (core.agent.tool_of(init.environ_map)) |tool| {
+        return enable_as_agent(init, config, publr, folder, env, tool, name, update);
+    }
+
     const next: []const []const u8 = if (update)
         &.{ "--as-admin", "plugin", "update", "--name", name }
     else
@@ -610,7 +616,19 @@ fn install_there(
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
     defer stdout.interface.flush() catch {};
 
-    return core.remote.forward(init, address, next, env, &stdout.interface);
+    var enabled: std.Io.Writer.Allocating = .init(init.arena.allocator());
+    const code = try core.remote.forward(init, address, next, env, &enabled.writer);
+
+    try stdout.interface.writeAll(enabled.written());
+
+    // An agent's install: what waits for its person opened in their browser.
+    if (core.agent.tool_of(init.environ_map) != null) {
+        const config = try Config.load(init.io, init.arena.allocator(), init.environ_map);
+
+        try core.agent.after_remote(init, &config, address, env, enabled.written());
+    }
+
+    return code;
 }
 
 test "plugin build is the command's; with --files it is Publr's operation" {
@@ -641,4 +659,40 @@ test "plugin build's words" {
     try std.testing.expectEqual(@as(usize, 2), request.with.len);
     try std.testing.expect(parse(state.allocator(), &.{"--name"}) == null);
     try std.testing.expect(parse(state.allocator(), &.{ "--dir", "x" }) == null);
+}
+
+/// The plugin switched on (or its next version applied) as the agent device of the site or
+/// branch in `folder`; what waits for the person opened in their browser.
+fn enable_as_agent(
+    init: std.process.Init,
+    config: *const Config,
+    publr: []const u8,
+    folder: []const u8,
+    env: ?[]const u8,
+    tool: []const u8,
+    name: []const u8,
+    update: bool,
+) !u8 {
+    std.debug.assert(name.len > 0);
+
+    const device = try core.agent.device_of(init, config, folder, publr, tool);
+    const next: []const []const u8 = if (update)
+        &.{ "--device", device, "plugin", "update", "--name", name }
+    else
+        &.{ "--device", device, "plugin", "enable", "--names", name };
+    var answer: std.Io.Writer.Allocating = .init(config.arena);
+    const code = try publr_run(init, publr, folder, next, &answer.writer);
+    var out_buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
+
+    try stdout.interface.writeAll(answer.written());
+    try stdout.interface.flush();
+
+    const here = try std.process.currentPathAlloc(init.io, config.arena);
+    const around = try core.sites.around(init.io, config.arena, here) orelse folder;
+    const site = try core.sites.load(config, around, around);
+
+    try core.agent.after(init, config, site, env, device, answer.written());
+
+    return code;
 }

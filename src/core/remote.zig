@@ -173,21 +173,7 @@ pub const Post = struct {
     token: ?[]const u8 = null,
     /// The site's proxy's ID token, when it is behind one (`gate.zig`).
     proxy: ?[]const u8 = null,
-    /// The agent session (one agent window) an MCP message comes from: `Mcp-Session-Id`.
-    session: ?[]const u8 = null,
 };
-
-/// The headers every post carries: sign-in, and the agent session when there is one.
-fn headers_of(arena: std.mem.Allocator, request: Post) ![]const std.http.Header {
-    const authorization = try gate.headers(arena, request.proxy, request.token);
-    const session = request.session orelse return authorization;
-    const named: std.http.Header = .{
-        .name = "Mcp-Session-Id",
-        .value = session,
-    };
-
-    return std.mem.concat(arena, std.http.Header, &.{ authorization, &.{named} });
-}
 pub const Reply = struct {
     status: std.http.Status,
     body: []const u8,
@@ -207,7 +193,7 @@ pub fn post(io: std.Io, arena: std.mem.Allocator, request: Post) !Reply {
     defer client.deinit();
 
     const uri = try std.Uri.parse(request.url);
-    const authorization = try headers_of(arena, request);
+    const authorization = try gate.headers(arena, request.proxy, request.token);
     var sent = try client.request(.POST, uri, .{
         .connection = try connected(&client, uri),
         .keep_alive = false,
@@ -266,7 +252,7 @@ pub fn post_streamed(
     defer client.deinit();
 
     const uri = try std.Uri.parse(request.url);
-    const authorization = try headers_of(arena, request);
+    const authorization = try gate.headers(arena, request.proxy, request.token);
     const accept: std.http.Header = .{
         .name = "accept",
         .value = "application/json, text/event-stream",

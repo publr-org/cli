@@ -11,6 +11,7 @@ pub const versions = @import("core/versions.zig");
 pub const project = @import("core/project.zig");
 pub const presets = @import("core/presets.zig");
 pub const tool_device = @import("core/tool_device.zig");
+pub const agent = @import("core/agent.zig");
 pub const credentials = @import("core/credentials.zig");
 pub const remote = @import("core/remote.zig");
 pub const login = @import("core/login.zig");

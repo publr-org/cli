@@ -477,8 +477,43 @@ fn forward(
     const out = &stdout.interface;
     defer out.flush() catch {};
 
-    return core.remote.forward(init, address, words, env, out);
+    if (core.agent.tool_of(init.environ_map) == null) {
+        return core.remote.forward(init, address, words, env, out);
+    }
+
+    // An agent: told what its person decided since, and what waits for them opened in their
+    // browser.
+    const config = try Config.load(init.io, init.arena.allocator(), init.environ_map);
+    const asking: Asking = .{
+        .init = init,
+        .address = address,
+    };
+
+    try core.agent.before_remote(init, &config, address, out, asking, Asking.ask);
+
+    var answer: std.Io.Writer.Allocating = .init(config.arena);
+    const code = try core.remote.forward(init, address, words, env, &answer.writer);
+
+    try out.writeAll(answer.written());
+    try out.flush();
+    try core.agent.after_remote(init, &config, address, env, answer.written());
+
+    return code;
 }
+
+/// One command sent to a site elsewhere, its answer kept.
+const Asking = struct {
+    init: std.process.Init,
+    address: []const u8,
+
+    fn ask(asking: Asking, words: []const []const u8, env: ?[]const u8) anyerror![]const u8 {
+        var answer: std.Io.Writer.Allocating = .init(asking.init.arena.allocator());
+
+        _ = try core.remote.forward(asking.init, asking.address, words, env, &answer.writer);
+
+        return answer.written();
+    }
+};
 
 /// `cloud login [--cloud <dashboard>]`.
 fn cloud(init: std.process.Init, out: *std.Io.Writer, rest: []const []const u8) !u8 {
@@ -512,6 +547,15 @@ fn hand_on(
     const here = try std.process.currentPathAlloc(init.io, config.arena);
     const around = try core.sites.around(init.io, config.arena, here);
     var argv: std.ArrayList([]const u8) = .empty;
+
+    // An agent works on a site as its agent device, never as its owner.
+    if (around) |folder| {
+        if (core.agent.tool_of(init.environ_map)) |tool| {
+            if (!std.mem.eql(u8, words[0], "serve")) {
+                return as_agent(init, config, folder, tool, env, words);
+            }
+        }
+    }
 
     const publr = if (around) |folder| blk: {
         const site = try core.sites.load(config, folder, folder);
@@ -1684,4 +1728,75 @@ fn rename_site(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !
     try out.print("{s} is now {s} ({s})\n", .{ site.name, renamed.name, renamed.folder });
 
     return 0;
+}
+
+/// A site's command run by an agent: refused as the owner, else run as the site's agent
+/// device, the person told in their browser what waits for them, the agent what they decided.
+fn as_agent(
+    init: std.process.Init,
+    config: *const Config,
+    folder: []const u8,
+    tool: []const u8,
+    env: ?[]const u8,
+    words: []const []const u8,
+) !u8 {
+    std.debug.assert(words.len > 0);
+    std.debug.assert(tool.len > 0);
+
+    if (core.agent.acts_as_person(words)) |flag| {
+        std.debug.print(core.agent.refused, .{flag});
+        return 2;
+    }
+
+    const site = try core.sites.load(config, folder, folder);
+    const publr = try versions.binary_for(config, site);
+    // A branch keeps its own database, so its own device.
+    const runs_in = if (env) |name| try core.agent.branch_folder(config, folder, publr, name) else folder;
+    const device = try core.agent.device_of(init, config, runs_in, publr, tool);
+    var out_buffer: [64 << 10]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
+    const out = &stdout.interface;
+    defer out.flush() catch {};
+
+    try core.agent.before(init, config, site, publr, out);
+
+    var argv: std.ArrayList([]const u8) = .empty;
+
+    try argv.append(config.arena, publr);
+
+    if (env) |name| {
+        try argv.appendSlice(config.arena, &.{ "--env", name });
+    }
+
+    // Its own device given: as it is.
+    const given = for (words) |word| {
+        if (std.mem.eql(u8, word, "--device")) {
+            break true;
+        }
+    } else false;
+
+    if (!given) {
+        try argv.appendSlice(config.arena, &.{ "--device", device });
+    }
+
+    try argv.appendSlice(config.arena, words);
+
+    const result = try std.process.run(config.arena, init.io, .{
+        .argv = argv.items,
+        .cwd = .{
+            .path = folder,
+        },
+        .stdout_limit = .limited(64 << 20),
+        .stderr_limit = .limited(64 << 20),
+    });
+
+    try out.writeAll(result.stdout);
+    try out.flush();
+    std.debug.print("{s}", .{result.stderr});
+    try core.agent.after(init, config, site, env, device, result.stdout);
+
+    return switch (result.term) {
+        .exited => |code| code,
+        else => 1,
+    };
 }

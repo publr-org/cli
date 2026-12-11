@@ -84,10 +84,6 @@ const stand_ins = "{\"tools\":[{\"name\":\"setup\",\"description\":\"How to work
 const Local = struct {
     /// The folder the tool started this in.
     start: []const u8,
-    /// This agent window's session, named here once for as long as the tool runs this: every
-    /// message to the site carries it (`Mcp-Session-Id`), so the mode its person chooses holds
-    /// for this window only.
-    session: []const u8,
     sign_in: sign_in_module.SignIn,
     out: *std.Io.Writer,
     /// The tool's messages: read here too while the site asks its person something.
@@ -97,7 +93,6 @@ const Local = struct {
 const Site = struct {
     address: []const u8,
     token: []const u8,
-    session: []const u8,
 };
 
 /// The site to send to, or what to answer instead.
@@ -126,7 +121,6 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
 
     var local: Local = .{
         .start = try folder_module.start_folder(init.io, keep, named),
-        .session = try new_session(init.io, keep),
         .sign_in = .{
             .keep = keep,
         },
@@ -156,19 +150,6 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
     }
 
     return 0;
-}
-
-/// A new session's id: random, 32 hex digits.
-fn new_session(io: std.Io, keep: std.mem.Allocator) ![]const u8 {
-    var bytes: [16]u8 = undefined;
-
-    io.random(&bytes);
-
-    const id = try std.fmt.allocPrint(keep, "{x}", .{&bytes});
-
-    std.debug.assert(id.len == 32);
-
-    return id;
 }
 
 /// `--folder <path>`: the path, null without the flag, or (as the outer null) bad words.
@@ -441,7 +422,6 @@ fn approve_on_site(local: *Local, init: std.process.Init, asked: Asked, site: Si
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, mcp.route }),
         .payload = asked.text,
         .token = site.token,
-        .session = site.session,
     }, &approving, approving_event) catch |err| {
         const text = try std.fmt.allocPrint(arena, "Could not reach {s}: {t}", .{
             site.address,
@@ -461,8 +441,8 @@ fn approve_on_site(local: *Local, init: std.process.Init, asked: Asked, site: Si
     }
 }
 
-/// One message from the site: handed to the tool. A question to the tool's person is
-/// waited on: the tool's next messages are read until its reply, which goes to the site.
+/// One message from the site: handed to the tool. The page where the person decides, which
+/// the site names first (`params.data.open`), is opened in their browser here.
 fn approving_event(approving: *Approving, data: []const u8) anyerror!void {
     std.debug.assert(data.len > 0);
 
@@ -474,51 +454,32 @@ fn approving_event(approving: *Approving, data: []const u8) anyerror!void {
     try local.out.flush();
 
     const message = std.json.parseFromSliceLeaky(Value, arena, data, .{}) catch return;
+    const page = page_of(message) orelse return;
 
-    if (message != .object or message.object.get("method") == null) {
-        return;
-    }
-
-    const question = message.object.get("id") orelse return;
-
-    if (question != .string) {
-        return;
-    }
-
-    var count: u32 = 0;
-
-    while (count < replies_max) : (count += 1) {
-        const line = try local.in.takeDelimiter('\n') orelse return;
-        const text = std.mem.trim(u8, line, " \r\t");
-        const reply = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch continue;
-
-        if (reply != .object) {
-            continue;
-        }
-
-        const method = string_of(reply, "method") orelse "";
-        const id = reply.object.get("id") orelse continue;
-
-        if (method.len == 0 and id == .string and eql(id.string, question.string)) {
-            const owned = try arena.dupe(u8, text);
-            const sent = try forward(approving.init, approving.site, owned);
-
-            std.debug.assert(@backingInt(sent.status) < 600);
-            return;
-        }
-
-        if (eql(method, "ping")) {
-            try write_result(local.out, id, struct {}{});
-        } else if (method.len > 0) {
-            try reply_error(local.out, id, -32603, "Publr is waiting for your person's answer");
-        }
-
-        try local.out.flush();
-    }
+    core.login.open_browser(approving.init, page);
 }
 
-/// The tool's messages read while one question waits, at most: then it is given up on.
-const replies_max: u32 = 1024;
+/// The page a site's message asks to open: an `http` address, never anything else.
+fn page_of(message: Value) ?[]const u8 {
+    if (message != .object) {
+        return null;
+    }
+
+    const params = message.object.get("params") orelse return null;
+    const data = if (params == .object) params.object.get("data") else null;
+    const fields = data orelse return null;
+    const open = if (fields == .object) fields.object.get("open") else null;
+    const page = open orelse return null;
+
+    if (page != .string) {
+        return null;
+    }
+
+    const web = std.mem.startsWith(u8, page.string, "http://") or
+        std.mem.startsWith(u8, page.string, "https://");
+
+    return if (web) page.string else null;
+}
 
 /// The site the folder works on and this computer's token for it; with `ask`, the person
 /// asked in the browser when there is none yet.
@@ -550,7 +511,6 @@ fn reach(local: *Local, init: std.process.Init, ask: bool) !Reach {
             .site = .{
                 .address = address,
                 .token = kept.token,
-                .session = local.session,
             },
         };
     }
@@ -560,7 +520,6 @@ fn reach(local: *Local, init: std.process.Init, ask: bool) !Reach {
             .site = .{
                 .address = address,
                 .token = token,
-                .session = local.session,
             },
         },
         .waiting => |approve| .{
@@ -786,7 +745,6 @@ fn forward(init: std.process.Init, site: Site, text: []const u8) !remote.Reply {
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, mcp.route }),
         .payload = text,
         .token = site.token,
-        .session = site.session,
     });
 }
 
