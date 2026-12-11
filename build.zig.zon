@@ -2,7 +2,7 @@
     .name = .publr_cli,
     .version = "0.3.4",
     .fingerprint = 0x36cefe17303bd63f,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // The Zig compiler `plugin build` and `zig` run (wasm32 only, no LLVM).
         .publr_zig = .{
