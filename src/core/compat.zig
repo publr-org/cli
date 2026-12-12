@@ -79,6 +79,65 @@ pub fn of(config: *const Config, site: Site, options: Options) !Version {
     return of_release(config.arena, pin, cloud, linked);
 }
 
+/// The release `publr upgrade` moves `site` to: the newest one for a copy of a site its owner
+/// hosts, and for every other the one Cloud runs, so it can go there.
+pub fn target(config: *const Config, site: Site, version: Version) ![]const u8 {
+    std.debug.assert(version.cloud.len > 0);
+
+    const address = try clone_address(config, site.folder) orelse return version.cloud;
+
+    if (try on_cloud(config, address)) {
+        return version.cloud;
+    }
+
+    const newest = try versions.newest(config);
+
+    return if (order_of(newest, version.cloud) == .lt) version.cloud else newest;
+}
+
+/// The site a clone works on; null for a folder that is none, or one deployed to Cloud.
+fn clone_address(config: *const Config, folder: []const u8) !?[]const u8 {
+    const path = try std.fs.path.join(config.arena, &.{ folder, links.clone_path });
+    const limit: std.Io.Limit = .limited(check_bytes_max);
+    const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, limit) catch return null;
+    const Link = struct {
+        site: []const u8 = "",
+    };
+    const link = std.json.parseFromSliceLeaky(Link, config.arena, text, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch return null;
+
+    return if (link.site.len > 0) link.site else null;
+}
+
+/// Whether Publr Cloud hosts the site at `address`, under its own name or the owner's: its
+/// health says it is synced on Cloud's host.
+pub fn on_cloud(config: *const Config, address: []const u8) !bool {
+    std.debug.assert(address.len > 0);
+
+    if (std.mem.endsWith(u8, std.mem.trimEnd(u8, address, "/"), cloud_domain)) {
+        return true;
+    }
+
+    const url = try std.fmt.allocPrint(config.arena, "{s}/api/health", .{std.mem.trimEnd(u8, address, "/")});
+    var body: std.Io.Writer.Allocating = .init(config.arena);
+
+    // Not reached: taken for the owner's own, whose newest release is Cloud's or just ahead.
+    versions.get(config.io, url, &body.writer) catch return false;
+
+    const Health = struct {
+        sync: []const u8 = "",
+    };
+    const health = std.json.parseFromSliceLeaky(Health, config.arena, body.written(), .{
+        .ignore_unknown_fields = true,
+    }) catch return false;
+
+    return std.mem.indexOf(u8, health.sync, cloud_domain) != null;
+}
+
+const cloud_domain = ".publr.app";
+
 /// Whether the folder is a copy of a site on Cloud: one deployed from it (`cloud.json`) or one
 /// cloned from Cloud (`.publr/clone.json`). Either follows its site by itself.
 fn linked_to_cloud(config: *const Config, folder: []const u8) bool {
@@ -95,6 +154,16 @@ fn linked_to_cloud(config: *const Config, folder: []const u8) bool {
 
 /// A site that runs release `pin`, against Cloud's `cloud`.
 pub fn of_release(arena: std.mem.Allocator, pin: []const u8, cloud: []const u8, linked: bool) !Version {
+    // A copy of a site elsewhere is measured against that site, which may run any release: it
+    // follows it by itself (`publr pull`), or is ahead of it with an upgrade to send.
+    if (linked) {
+        return .{
+            .state = .up_to_date,
+            .runs = pin,
+            .cloud = cloud,
+        };
+    }
+
     const order = order_of(pin, cloud);
 
     return switch (order) {
@@ -104,9 +173,7 @@ pub fn of_release(arena: std.mem.Allocator, pin: []const u8, cloud: []const u8, 
             .cloud = cloud,
         },
         .lt => .{
-            // A copy linked to a Cloud project follows it by itself (`publr pull --check`, which
-            // Desktop's sync runs, pins the project's release): never an update to ask for.
-            .state = if (linked) .up_to_date else .update_available,
+            .state = .update_available,
             .runs = pin,
             .cloud = cloud,
         },
@@ -316,6 +383,7 @@ test "a release against Cloud's" {
     try std.testing.expectEqual(State.up_to_date, (try of_release(arena, "0.8.0", "0.8.0", false)).state);
     try std.testing.expectEqual(State.update_available, (try of_release(arena, "0.7.5", "0.8.0", false)).state);
     try std.testing.expectEqual(State.up_to_date, (try of_release(arena, "0.7.5", "0.8.0", true)).state);
+    try std.testing.expectEqual(State.up_to_date, (try of_release(arena, "0.9.0", "0.8.0", true)).state);
     // Five releases behind is one update, as one behind is.
     try std.testing.expectEqual(State.update_available, (try of_release(arena, "0.3.0", "0.8.0", false)).state);
 

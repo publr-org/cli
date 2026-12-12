@@ -75,9 +75,12 @@ const usage =
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
     \\                             Cloud is renamed on Cloud instead
-    \\  publr upgrade <name>...    moved to the Publr Cloud runs, repaired when Cloud's Publr
-    \\                             cannot open it (--check: only say; --yes: agree to what is
-    \\                             kept aside; --all: every site)
+    \\  publr upgrade <name>...    moved to the newest Publr its host runs, once that Publr
+    \\                             checked a copy of it: every plugin, every page (--check:
+    \\                             only say what would stop it; --prompt: that as work for an
+    \\                             agent; --to <release>; --anyway: with what would stop
+    \\                             working; --yes: agree to what is kept aside; --all: every
+    \\                             site)
     \\  publr desktop [<name>]     Publr Desktop opened
     \\    desktop install [<name>]   the newest Publr Desktop put in Applications with no
     \\                               window, then opened (installed already: opened)
@@ -697,11 +700,22 @@ fn upgrade_of(config: *const Config, out: *std.Io.Writer, rest: []const []const 
     var flags: upgrade_command.Flags = .{};
     var names: std.ArrayList([]const u8) = .empty;
 
-    for (rest) |word| {
-        if (std.mem.eql(u8, word, "--check")) {
+    var skip = false;
+
+    for (rest, 0..) |word, index| {
+        if (skip) {
+            skip = false;
+        } else if (std.mem.eql(u8, word, "--check")) {
             flags.check = true;
         } else if (std.mem.eql(u8, word, "--yes")) {
             flags.yes = true;
+        } else if (std.mem.eql(u8, word, "--anyway")) {
+            flags.anyway = true;
+        } else if (std.mem.eql(u8, word, "--prompt")) {
+            flags.prompt = true;
+        } else if (std.mem.eql(u8, word, "--to") and index + 1 < rest.len) {
+            flags.to = rest[index + 1];
+            skip = true;
         } else {
             try names.append(config.arena, word);
         }
@@ -1092,7 +1106,7 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     }
 
     if (local_only) {
-        try out.print("\nlocal only: Publr Cloud's Publr cannot open its database; `publr upgrade <name>` repairs it\n", .{});
+        try out.print("\nlocal only: it runs a Publr newer than Publr Cloud does, or one Cloud cannot open the database of\n", .{});
     }
 }
 

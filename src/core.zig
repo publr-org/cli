@@ -26,6 +26,7 @@ pub const changes = @import("core/changes.zig");
 pub const skill = @import("core/skill.zig");
 pub const compat = @import("core/compat.zig");
 pub const upgrade = @import("core/upgrade.zig");
+pub const site_check = @import("core/site_check.zig");
 pub const rename = @import("core/rename.zig");
 pub const ports = @import("core/ports.zig");
 pub const plan = @import("core/plan.zig");

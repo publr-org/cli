@@ -1,5 +1,8 @@
-//! `publr upgrade <site>`: a site on this computer moved to the release Cloud runs, however
-//! far behind it is and whatever made it. Update, Update this copy and Make Cloud compatible
+//! `publr upgrade <site>`: a site on this computer moved to the newest release its host runs
+//! (Cloud's for a site there, the newest one for a copy of a self-hosted site), or to the one
+//! asked for, however far behind it is and whatever made it. The release checks a copy of the
+//! site first (`site_check.zig`): anything that works today and would stop ends the upgrade
+//! with nothing changed. Update, Update this copy and Make Cloud compatible
 //! in Desktop are this one action (`.agents/specs/updates.md`, "Sites on a computer").
 //!
 //! First the plan, which changes nothing: Cloud's release asked whether it opens the
@@ -16,6 +19,7 @@ const versions = @import("versions.zig");
 const server = @import("server.zig");
 const compat = @import("compat.zig");
 const site_data = @import("site_data.zig");
+pub const site_check = @import("site_check.zig");
 
 const Config = config_module.Config;
 const Site = sites_module.Site;
@@ -37,13 +41,17 @@ pub const Plan = struct {
     changes: []const []const u8 = &.{},
 
     pub fn needed(found: Plan) bool {
-        return found.version.state != .up_to_date or found.repair;
+        return !std.mem.eql(u8, found.version.runs, found.to) or found.repair;
     }
 };
 
 pub const Options = struct {
     /// The person saw what the repair leaves out (`Plan.left_out`) and agreed.
     accept_left_out: bool = false,
+    /// The person saw what the check found and moves all the same.
+    anyway: bool = false,
+    /// Where what the check found goes, when it stops the upgrade (`Error.WouldBreak`).
+    report: ?*site_check.Report = null,
 };
 
 pub const Error = error{
@@ -55,16 +63,23 @@ pub const Error = error{
     RepairRefused,
     /// The repair leaves something out and the person has not agreed yet.
     NeedsConsent,
+    /// The release's check of a copy found what works today and would stop.
+    WouldBreak,
 };
 
 /// What updating `site` would do; changes nothing.
 pub fn plan(config: *const Config, site: Site) !Plan {
+    return plan_to(config, site, "");
+}
+
+/// `plan` to the release `asked`; empty for the newest one its host runs.
+pub fn plan_to(config: *const Config, site: Site, asked: []const u8) !Plan {
     if (config.call_publr.len > 0 or config.publr.len > 0) {
         return Error.ChosenForAll;
     }
 
     const version = try compat.of(config, site, .{});
-    const to = version.cloud;
+    const to = if (asked.len > 0) asked else try compat.target(config, site, version);
     var found: Plan = .{
         .version = version,
         .to = to,
@@ -74,6 +89,11 @@ pub fn plan(config: *const Config, site: Site) !Plan {
     // refusal there puts everything back). Only a local only site needs the repair: Cloud's
     // Publr was asked already (`compat.of`) and would not open it.
     if (version.state != .local_only) {
+        return found;
+    }
+
+    // A release newer than Cloud's opens its own database: there is nothing to repair.
+    if (try compat.check(config, site, to)) {
         return found;
     }
 
@@ -92,6 +112,11 @@ pub fn run(config: *const Config, site: *Site, chosen: Plan, options: Options) !
 
     if (chosen.left_out.len > 0 and !options.accept_left_out) {
         return Error.NeedsConsent;
+    }
+
+    // Checked as it is now; one that must be repaired first is opened by the release after.
+    if (!chosen.repair) {
+        try checked(config, site.*, chosen, options);
     }
 
     const release = try versions.kept(config, chosen.to);
@@ -117,7 +142,7 @@ pub fn run(config: *const Config, site: *Site, chosen: Plan, options: Options) !
             });
         };
 
-        if (old_pin) |pin| versions.set_pin(config, site.folder, pin) catch {};
+        if (old_pin) |pin| site_data.pin(config, site.folder, pin) catch {};
 
         site.local.publr = old_publr;
         sites_module.save(config, site.*) catch {};
@@ -138,13 +163,35 @@ pub fn run(config: *const Config, site: *Site, chosen: Plan, options: Options) !
     }
 }
 
+/// The release's check of a copy, the plugin versions it needs kept for its first start here.
+fn checked(config: *const Config, site: Site, chosen: Plan, options: Options) !void {
+    const report = try site_check.run(config, site, chosen.to, .{
+        .prepare = true,
+    }) orelse {
+        std.debug.print("publr: Publr {s} cannot check a copy of the site (0.11 and later do): only " ++
+            "its database is tried\n", .{chosen.to});
+        return;
+    };
+
+    if (report.ok or (options.anyway and report.passable())) {
+        return;
+    }
+
+    if (options.report) |into| {
+        into.* = report;
+    }
+
+    return Error.WouldBreak;
+}
+
 /// The steps that change the site; the caller puts it back when one fails.
 fn moved(config: *const Config, site: *Site, chosen: Plan, release: []const u8) !void {
     if (chosen.repair) {
         _ = try conform(config, site.*, chosen.to, false);
     }
 
-    try versions.set_pin(config, site.folder, chosen.to);
+    // Its base and what it pulled with it: the pin never reads as the folder's own work.
+    try site_data.pin(config, site.folder, chosen.to);
     site.local.publr = "";
     try sites_module.save(config, site.*);
     // Starting opens the database through Publr's gate: it backs the site up, migrates it

@@ -228,6 +228,14 @@ pub fn list(config: *const Config) ![]const []const u8 {
     return found.items;
 }
 
+/// Whether release `to` is newer than `from`.
+pub fn newer(from: []const u8, to: []const u8) bool {
+    const before = std.SemanticVersion.parse(from) catch return true;
+    const after = std.SemanticVersion.parse(to) catch return false;
+
+    return after.order(before) == .gt;
+}
+
 fn older(_: void, left: []const u8, right: []const u8) bool {
     const left_version = std.SemanticVersion.parse(left) catch unreachable;
     const right_version = std.SemanticVersion.parse(right) catch unreachable;
@@ -470,6 +478,12 @@ fn get_once(io: std.Io, url: []const u8, out: *std.Io.Writer, location_buffer: [
     };
 
     return null;
+}
+
+/// Whether it ran and ended by itself, whatever it answered: not a crash, nor a binary the
+/// system would not run.
+pub fn succeeded_or_refused(term: std.process.Child.Term) bool {
+    return term == .exited;
 }
 
 pub fn succeeded(term: std.process.Child.Term) bool {
