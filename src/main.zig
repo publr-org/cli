@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) u8 {
         switch (err) {
             error.Usage => std.debug.print("{s}", .{usage}),
             error.NoSuchSite => std.debug.print("publr: no such site; `publr ls` lists them\n", .{}),
-            error.NotASite => {},
+            error.NotASite, error.BadConfig, error.ConfigNewer => {},
             else => std.debug.print("publr: {t}\n", .{err}),
         }
 
@@ -183,6 +183,13 @@ pub const Command = enum {
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+
+    // Before the config is read: other commands ask it (`core.command`), whatever the config.
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--version")) {
+        try print_version(init, arena);
+        return 0;
+    }
+
     var config = try Config.load(init.io, arena, init.environ_map);
 
     var words: []const []const u8 = args[1..];
@@ -306,7 +313,7 @@ fn run(init: std.process.Init) !u8 {
         .deploy => return deploy_command.run(init, &config, out, rest),
         .zig => return toolchain.run(init, rest),
         .help, .@"--help", .@"-h" => try out.writeAll(usage),
-        .@"--version" => try out.print("publr {s}\n", .{version}),
+        .@"--version" => try print_version(init, arena),
     }
 
     return 0;
@@ -598,12 +605,30 @@ fn hand_on(
         try this_computer(init, config, &stdout.interface);
         try stdout.interface.flush();
     }
+
     const err = std.process.replace(init.io, .{
         .argv = argv.items,
     });
 
     std.debug.print("publr: could not run {s}: {t}\n", .{ publr, err });
     return err;
+}
+
+/// `publr 0.3.5 (Publr Desktop)`: the version and where this copy came from (Publr Desktop,
+/// Homebrew or install.sh; nothing for one built from source).
+fn print_version(init: std.process.Init, arena: std.mem.Allocator) !void {
+    var buffer: [256]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    const self_path = try std.process.executablePathAlloc(init.io, arena);
+
+    if (core.desktop.origin(init.io, arena, init.environ_map, self_path)) |from| {
+        try out.print("publr {s} ({s})\n", .{ version, from });
+    } else {
+        try out.print("publr {s}\n", .{version});
+    }
+
+    try out.flush();
 }
 
 /// Which `publr` runs and whether Publr Desktop is installed, ahead of `publr agents`'
@@ -614,7 +639,7 @@ fn this_computer(init: std.process.Init, config: *const Config, out: *std.Io.Wri
 
     try out.print("# This computer\n\n", .{});
 
-    if (core.desktop.origin(config.environ, self_path)) |from| {
+    if (core.desktop.origin(init.io, config.arena, config.environ, self_path)) |from| {
         try out.print("- This `publr`: {s} ({s}), version {s}\n", .{ self_path, from, version });
     } else {
         try out.print("- This `publr`: {s}, version {s}\n", .{ self_path, version });
@@ -630,6 +655,7 @@ fn this_computer(init: std.process.Init, config: *const Config, out: *std.Io.Wri
         try out.print("- Publr Desktop: not on this system (macOS only for now)\n\n", .{});
     }
 }
+
 /// The sites named, the site around this folder when none is, or every site for `--all`.
 fn many(config: *const Config, rest: []const []const u8) ![]Site {
     const sites = try Sites.find(config);
@@ -1418,6 +1444,7 @@ fn desktop(init: std.process.Init, config: *const Config, out: *std.Io.Writer, r
 
     if (install) {
         try out.print("Publr Desktop is in {s}\n", .{bundle});
+        try hand_over(config, out, bundle);
     }
 
     try out.flush();
@@ -1498,6 +1525,80 @@ fn install_desktop(config: *const Config, out: *std.Io.Writer) ![]const u8 {
     try cwd.rename(fresh, cwd, bundle, io);
 
     return bundle;
+}
+
+/// One `publr` per machine: `~/.local/bin/publr` made a link to the command inside the Desktop
+/// just installed, so the agent's next `publr` is Desktop's, with no new shell. The copy running
+/// now (install.sh's) is replaced, and said so here; a file there this command cannot vouch
+/// for is left for Desktop to sort out as it starts (`command_line.zig`). Another `publr`
+/// earlier on the PATH (Homebrew's) is named, not touched.
+fn hand_over(config: *const Config, out: *std.Io.Writer, bundle: []const u8) !void {
+    const io = config.io;
+    const arena = config.arena;
+    const cwd = std.Io.Dir.cwd();
+    const home = config.environ.get("HOME") orelse return error.NoHome;
+    const bin = try std.fs.path.join(arena, &.{ home, ".local", "bin" });
+    const at = try std.fs.path.join(arena, &.{ bin, "publr" });
+    const target = try std.fs.path.join(arena, &.{ bundle, "Contents", "MacOS", "publr" });
+    const self_path = try std.process.executablePathAlloc(io, arena);
+    const self_real = cwd.realPathFileAlloc(io, self_path, arena) catch self_path;
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var replaced_copy = false;
+
+    if (cwd.readLink(io, at, &buffer)) |length| {
+        if (!std.mem.eql(u8, buffer[0..length], target)) {
+            try cwd.deleteFile(io, at);
+        }
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        error.NotLink => {
+            const at_real = cwd.realPathFileAlloc(io, at, arena) catch at;
+
+            if (!std.mem.eql(u8, at_real, self_real)) {
+                return;
+            }
+
+            try cwd.deleteFile(io, at);
+            replaced_copy = true;
+        },
+        else => return err,
+    }
+
+    if (cwd.access(io, at, .{})) |_| {} else |_| {
+        try cwd.createDirPath(io, bin);
+        try cwd.symLink(io, target, at, .{});
+    }
+
+    if (replaced_copy) {
+        try out.print("~/.local/bin/publr is now Publr Desktop's command, updated with the app; " ++
+            "the copy installed there before is gone\n", .{});
+    }
+
+    const first = first_on_path(config, arena) orelse return;
+    const first_real = cwd.realPathFileAlloc(io, first, arena) catch first;
+
+    if (!std.mem.eql(u8, first_real, target)) {
+        const from = core.desktop.origin(io, arena, config.environ, first_real) orelse "installed separately";
+        // Homebrew's is the person's to remove, not this command's.
+        const how = if (std.mem.eql(u8, from, "Homebrew")) "run `brew uninstall publr`" else "remove it";
+
+        try out.print("note: `publr` on the PATH is still {s} ({s}), before Publr Desktop's " ++
+            "{s}; {s} so one `publr` runs\n", .{ first, from, at, how });
+    }
+}
+
+/// The first `publr` on the PATH, as a shell would run it.
+fn first_on_path(config: *const Config, arena: std.mem.Allocator) ?[]const u8 {
+    const path = config.environ.get("PATH") orelse return null;
+    var dirs = std.mem.tokenizeScalar(u8, path, ':');
+
+    while (dirs.next()) |dir| {
+        const candidate = std.fs.path.join(arena, &.{ dir, "publr" }) catch continue;
+
+        if (std.Io.Dir.cwd().access(config.io, candidate, .{})) |_| return candidate else |_| {}
+    }
+
+    return null;
 }
 
 /// The invitation, for the agent to ask the person in, with what a yes runs; only when

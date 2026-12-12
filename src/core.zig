@@ -30,6 +30,7 @@ pub const rename = @import("core/rename.zig");
 pub const ports = @import("core/ports.zig");
 pub const router = @import("core/router.zig");
 pub const desktop = @import("core/desktop.zig");
+pub const command = @import("core/command.zig");
 
 pub const Config = config.Config;
 pub const Site = sites.Site;

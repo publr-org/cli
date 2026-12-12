@@ -50,8 +50,11 @@ pub fn installed(io: std.Io, arena: std.mem.Allocator, environ: *const Environ) 
 }
 
 /// Where the `publr` at `path` came from: Publr Desktop, Homebrew or install.sh; null for
-/// any other (one built from source, say).
-pub fn origin(environ: *const Environ, path: []const u8) ?[]const u8 {
+/// any other (one built from source, say). Links are followed, in `path` and in `HOME`.
+pub fn origin(io: std.Io, arena: std.mem.Allocator, environ: *const Environ, given: []const u8) ?[]const u8 {
+    const cwd = std.Io.Dir.cwd();
+    const path = cwd.realPathFileAlloc(io, given, arena) catch given;
+
     if (std.mem.indexOf(u8, path, ".app/Contents/") != null) {
         return "Publr Desktop";
     }
@@ -60,7 +63,8 @@ pub fn origin(environ: *const Environ, path: []const u8) ?[]const u8 {
         return "Homebrew";
     }
 
-    const home = environ.get("HOME") orelse return null;
+    const home_given = environ.get("HOME") orelse return null;
+    const home = cwd.realPathFileAlloc(io, home_given, arena) catch home_given;
 
     if (std.mem.startsWith(u8, path, home) and std.mem.eql(u8, path[home.len..], "/.local/bin/publr")) {
         return "install.sh";

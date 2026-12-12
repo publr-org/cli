@@ -29,6 +29,12 @@ class Publr < Formula
   end
 
   def install
+    # One `publr` per machine: Publr Desktop carries the command and updates it.
+    ["/Applications", "#{Dir.home}/Applications"].each do |folder|
+      if File.executable?("#{folder}/Publr Desktop.app/Contents/MacOS/publr")
+        odie "Publr Desktop already provides publr at ~/.local/bin/publr; nothing to install"
+      end
+    end
     bin.install Dir["publr-*"].first => "publr"
   end
 

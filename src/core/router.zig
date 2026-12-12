@@ -21,6 +21,7 @@ const builtin = @import("builtin");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const server = @import("server.zig");
+const command = @import("command.zig");
 
 const Config = config_module.Config;
 const Site = sites_module.Site;
@@ -422,7 +423,8 @@ fn claimed(config: *const Config, folder: []const u8, label: []const u8) bool {
 }
 
 /// A router on port 80, started now with `self_path router` if none answers there. One left by
-/// a binary written since (a rebuild) is replaced. False when port 80 cannot be had: another
+/// a binary written since (a rebuild), or by an older `publr`, is replaced; one a newer
+/// `publr` started is kept (`command.replaces`). False when port 80 cannot be had: another
 /// program holds it, or the system keeps it from this user; sites then show their ports.
 fn ensure_up(config: *const Config, self_path: []const u8) !bool {
     std.debug.assert(self_path.len > 0);
@@ -438,7 +440,7 @@ fn ensure_up(config: *const Config, self_path: []const u8) !bool {
             return false;
         }
 
-        if (!stale(config, answer)) {
+        if (!command.replaces(config.io, config.arena, self_path, binary_of(answer), stale(config, answer))) {
             return true;
         }
 
@@ -467,6 +469,15 @@ fn can_listen(io: std.Io) bool {
     listener.deinit(io);
 
     return true;
+}
+
+/// The binary a router's answer names; empty when it names none.
+fn binary_of(answer: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, answer, '\n');
+
+    _ = lines.next();
+
+    return lines.next() orelse "";
 }
 
 /// Its binary was written again after it started, or is gone: it runs old code.

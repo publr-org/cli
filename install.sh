@@ -14,6 +14,8 @@
 #   PUBLR_BINARY=<file>       a publr command you built, copied instead of downloaded
 #   PUBLR_FIRST_SITE=<name>   a first site made right after, in ~/Publr
 # Run again to update the command; sites and the Publr releases they run stay as they are.
+# With Publr Desktop installed it adds nothing: Desktop carries the command and updates it,
+# and ~/.local/bin/publr is made a link to Desktop's if it is not one already.
 #
 # A server that only runs a site needs no command: download a Publr release for it from
 # https://github.com/publr-org/publr/releases.
@@ -65,15 +67,32 @@ download() {
     fi
 }
 
-if [ -n "${PUBLR_BINARY:-}" ]; then
-    cp "$PUBLR_BINARY" "$tmp/publr"
-else
-    download
-fi
+# Publr Desktop's command, when Desktop is installed: one `publr` per machine, Desktop's.
+desktop_publr=""
+for app in "/Applications/Publr Desktop.app" "$HOME/Applications/Publr Desktop.app"; do
+    if [ -x "$app/Contents/MacOS/publr" ]; then
+        desktop_publr="$app/Contents/MacOS/publr"
+        break
+    fi
+done
 
 mkdir -p "$bin_dir"
-install -m 755 "$tmp/publr" "$bin_dir/publr"
-echo "publr: $("$bin_dir/publr" --version) in $bin_dir/publr"
+if [ -n "$desktop_publr" ]; then
+    if [ "$(readlink "$bin_dir/publr" 2>/dev/null || true)" != "$desktop_publr" ]; then
+        rm -f "$bin_dir/publr"
+        ln -s "$desktop_publr" "$bin_dir/publr"
+    fi
+    echo "publr: Publr Desktop already provides publr at $bin_dir/publr; nothing to install"
+else
+    if [ -n "${PUBLR_BINARY:-}" ]; then
+        cp "$PUBLR_BINARY" "$tmp/publr"
+    else
+        download
+    fi
+
+    install -m 755 "$tmp/publr" "$bin_dir/publr"
+    echo "publr: $("$bin_dir/publr" --version) in $bin_dir/publr"
+fi
 
 # On the PATH from the next terminal on: the line added to the shell's profile once, as
 # other installers do. This terminal is told how to use it now.
