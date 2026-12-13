@@ -6,6 +6,7 @@
 const std = @import("std");
 const core = @import("../core.zig");
 const pulling = @import("pull.zig");
+const prepared = @import("prepared.zig");
 
 const Config = core.Config;
 const archive = core.archive;
@@ -76,6 +77,11 @@ pub fn run(
     }
 
     try pulling.ensure_base(config, &linked);
+
+    if (try prepared.ahead(config, linked)) |to| {
+        return send_prepared(config, out, linked, to);
+    }
+
     // Its work goes up on the Publr its site runs: the folder follows the site's release, and
     // a server still on the one before starts again on it (its gate backs it up and migrates).
     try pulling.follow_release(config, &linked);
@@ -134,6 +140,25 @@ pub fn run(
     });
 
     return 0;
+}
+
+/// From a folder ahead of its site, only once it holds the site's newest changes: the work was
+/// made on the apps the site has now.
+fn send_prepared(
+    config: *const Config,
+    out: *std.Io.Writer,
+    linked: pulling.Linked,
+    to: []const u8,
+) !u8 {
+    const size = try transfer.size_of(config.io, config.arena, linked.sync) orelse return 1;
+
+    if (size.latest_change != linked.link.pulled) {
+        std.debug.print("publr push: {s} changed since this folder last came down: " ++
+            "`publr pull`, then push again\n", .{linked.link.site});
+        return pulling.own_work;
+    }
+
+    return prepared.send(config, out, linked, to);
 }
 
 /// The site in `folder` exported as a clone and archived as `<dir>/<part>.site.tar.gz`. For

@@ -31,7 +31,8 @@ pub fn due(config: *const Config, site: Site) !bool {
 }
 
 /// `site` updated, if it still needs it once nobody else is updating: true when it was.
-/// Refused (`error.NeedsConsent`) when something would be kept aside.
+/// Refused when something would be kept aside (`error.NeedsConsent`) or stop working
+/// (`error.WouldBreak`), and when the release cannot check that (`error.NotChecked`).
 pub fn update(config: *const Config, site: *Site) !bool {
     std.debug.assert(site.folder.len > 0);
 
@@ -46,7 +47,9 @@ pub fn update(config: *const Config, site: *Site) !bool {
         return false;
     }
 
-    try upgrade.run(config, site, try upgrade.plan(config, site.*), .{});
+    try upgrade.run(config, site, try upgrade.plan(config, site.*), .{
+        .checked_only = true,
+    });
 
     return true;
 }

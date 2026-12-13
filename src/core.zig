@@ -28,10 +28,14 @@ pub const skill = @import("core/skill.zig");
 pub const compat = @import("core/compat.zig");
 pub const upgrade = @import("core/upgrade.zig");
 pub const auto_update = @import("core/auto_update.zig");
+pub const site_check = @import("core/site_check.zig");
 pub const rename = @import("core/rename.zig");
 pub const ports = @import("core/ports.zig");
+pub const plan = @import("core/plan.zig");
+pub const like = @import("core/like.zig");
 pub const router = @import("core/router.zig");
 pub const desktop = @import("core/desktop.zig");
+pub const command = @import("core/command.zig");
 
 pub const Config = config.Config;
 pub const Site = sites.Site;

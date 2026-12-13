@@ -15,7 +15,8 @@ publr logs shop           the end of its server log
 publr rm shop [--yes]     stop it and move it to its folder's .trash
 publr rename shop store   its folder renamed (running: restarted); a Cloud site on Cloud
 publr cloud login         this computer signed in to Cloud, Publr Desktop with it
-publr upgrade shop        moved to the Publr Cloud runs, repaired first when it must be
+publr upgrade shop        moved to the newest Publr its host runs, once it checked a copy of it
+                          (--check: only say what would stop it; --prompt: that for an agent)
 publr init [<path>]       a folder made a site, or an existing one listed
 publr config              the default folder and the other folders
 publr versions            the Publr releases kept, which site runs which
@@ -24,6 +25,17 @@ cd ~/Publr/shop && publr content list    handed on to the site's Publr
 
 Install: `brew install publr-org/tap/publr`, `curl -fsSL https://publr.dev/install.sh | sh`,
 or Publr Desktop, which carries the same command and puts it on the PATH when it starts.
+
+For agents: `publr.app/agents` and `publr.app/llms.txt` (in the website, `site/apps/www`)
+send an agent to the command, which carries the skill (`skills/build-on-publr/`, printed by
+`publr skill`, written into every site's folder) and its Publr's guide (`publr agents`).
+Skill directories carry a stub of it instead (`plugin/skills/build-on-publr/`) that installs
+the command and hands over to `publr skill`, so no listing falls behind a release:
+
+```
+/plugin install build-on-publr --marketplace publr-org/cli     Claude Code
+npx skills add publr-org/cli                                   skills.sh, for most agents
+```
 
 Config lives in `~/Library/Application Support/Publr` (macOS) or `~/.config/publr`
 (`$PUBLR_CONFIG` overrides): `config.zon`, the releases kept (`versions/`), the sign-on key

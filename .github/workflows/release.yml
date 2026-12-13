@@ -94,6 +94,13 @@ jobs:
         run: &write_version |
           sed -i.bak -E "s/^( *\.version = \")[0-9]+\.[0-9]+\.[0-9]+(\",)$/\1$VERSION\2/" build.zig.zon
           sed -i.bak -E "s/^(pub const version = \")[0-9]+\.[0-9]+\.[0-9]+(\";)$/\1$VERSION\2/" src/main.zig
+          # The skill's listings carry the command's version: agents' tools update their copy
+          # when it changes.
+          for manifest in plugin/.claude-plugin/plugin.json plugin/.codex-plugin/plugin.json plugin/.cursor-plugin/plugin.json; do
+            sed -i.bak -E "s/^( *\"version\": \")[0-9]+\.[0-9]+\.[0-9]+(\",?)$/\1$VERSION\2/" "$manifest"
+            rm "$manifest.bak"
+            grep -q "\"$VERSION\"" "$manifest"
+          done
           rm build.zig.zon.bak src/main.zig.bak
           grep -q "\"$VERSION\"" build.zig.zon && grep -q "\"$VERSION\"" src/main.zig
 

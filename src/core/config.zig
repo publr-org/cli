@@ -10,6 +10,9 @@ pub const folders_max: u32 = 64;
 pub const path_len_max: u32 = 1024;
 const file_bytes_max: u32 = 256 << 10;
 const default_folder_name = "Publr";
+/// What `config.zon` holds, raised when a release adds what an older command would lose by
+/// rewriting the file without it. An older command meeting a higher one refuses.
+pub const format: u32 = 1;
 
 pub const Config = struct {
     io: std.Io,
@@ -84,6 +87,7 @@ pub const Config = struct {
             language: []const u8 = "",
             time_zone: []const u8 = "",
             auto_update: ?bool = null,
+            format: u32 = 0,
         };
         var diagnostics: std.zon.parse.Diagnostics = undefined;
         const file = std.zon.parse.fromSlice(File, .{
@@ -96,6 +100,14 @@ pub const Config = struct {
             std.debug.print("publr: {s} is not readable; fix or remove it\n", .{file_path});
             return error.BadConfig;
         };
+
+        // Two commands share this file (Publr Desktop's and one installed another way): the
+        // older one reads it, but never rewrites what it does not know.
+        if (file.format > format) {
+            std.debug.print("publr: {s} was written by a newer publr than this one; " ++
+                "run Publr Desktop's command (~/.local/bin/publr) or update this one\n", .{file_path});
+            return error.ConfigNewer;
+        }
 
         if (file.folder.len > 0) {
             config.folder = file.folder;
@@ -120,6 +132,7 @@ pub const Config = struct {
         const writer = &out.writer;
 
         try writer.writeAll(".{\n");
+        try writer.print("    .format = {d},\n", .{format});
         try writer.print("    .folder = \"{f}\",\n", .{std.zig.fmtString(config.folder)});
         try writer.writeAll("    .folders = .{\n");
 

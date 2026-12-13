@@ -14,6 +14,7 @@ const sites_module = @import("sites.zig");
 const server = @import("server.zig");
 const sign_on = @import("sign_on.zig");
 const versions = @import("versions.zig");
+const command = @import("command.zig");
 
 const Config = config_module.Config;
 
@@ -34,7 +35,8 @@ const About = struct {
 };
 
 /// This config's helper running, or started now with `self_path helper`: one left by a binary
-/// written since (a rebuild) is replaced. Refused while another program, or the helper of
+/// written since (a rebuild), or by an older `publr`, is replaced; one a newer `publr` started
+/// is left running (`command.replaces`). Refused while another program, or the helper of
 /// another config, holds the port.
 pub fn ensure(config: *const Config, self_path: []const u8) !void {
     std.debug.assert(self_path.len > 0);
@@ -54,7 +56,7 @@ pub fn ensure(config: *const Config, self_path: []const u8) !void {
             return;
         }
 
-        if (!stale(config, running)) {
+        if (!command.replaces(config.io, config.arena, self_path, running.binary, stale(config, running))) {
             return;
         }
 

@@ -250,12 +250,13 @@ pub fn ensure_base(config: *const Config, linked: *Linked) !void {
     try links.write_clone(config, linked.folder, linked.link);
 }
 
-/// The folder pinned to the release the site runs now, when Cloud moved it: an exact match
-/// is what a clone needs, so the folder follows its site.
+/// The folder pinned to the release the site runs now, when the site moved to a newer one: the
+/// folder follows its site. One ahead of its site stays there: it holds an upgrade to send
+/// (`publr push`).
 pub fn follow_release(config: *const Config, linked: *Linked) !void {
     const release = try transfer.release_of(config.io, config.arena, linked.site) orelse return;
     const pinned = try versions.pin_of(config, linked.folder);
-    if (pinned != null and std.mem.eql(u8, pinned.?, release)) {
+    if (pinned != null and !versions.newer(pinned.?, release)) {
         return;
     }
 

@@ -1,6 +1,8 @@
 ---
 name: build-on-publr
-description: Build on Publr (a site and app platform driven by the `publr` command): content types, plugins with operations and roles, apps with .publr templates, on a project here or on a Publr elsewhere (self-hosted or Publr Cloud). Use whenever the task is to make something with Publr rather than to work on Publr itself, including when the work seems to need a change in Publr core: this skill decides whether core may change and how (only generic extension points, always as a pull request to publr-org/publr).
+description: "Build on Publr (a site and app platform driven by the `publr` command): content types, plugins with operations and roles, apps with .publr templates, on a project here or on a Publr elsewhere (self-hosted or Publr Cloud). Use whenever the task is to make something with Publr rather than to work on Publr itself, including when the work seems to need a change in Publr core: this skill decides whether core may change and how (only generic extension points, always as a pull request to publr-org/publr)."
+metadata:
+  internal: "true"
 ---
 
 # Building on Publr
@@ -22,8 +24,16 @@ templates read at runtime, never compiled). It is never a modified core.
    - A folder with `.publr/site` builds the Publr that file names, running elsewhere (a
      server, Publr Cloud): every command from the folder goes to that site, no address or
      flag needed.
-   - Neither: `publr ls` lists the person's sites, here, on Cloud and self-hosted; ask which one, or make one with
-     `publr new <name>`.
+   - Neither: `publr ls` lists the person's sites, here, on Cloud and self-hosted; ask which one, or
+     make one with `publr new <name> --for "<what the person asked, in their words>"`: it picks the preset,
+     answers the marketplace plugins that fit and starts the plan in `.publr/plan.md`.
+     `--like <site>` starts it with another site's apps, design system and plugins, no
+     content.
+   - **A new project is a new site.** In a site's folder, a request that sounds like another
+     project (another business, "a new site for…", a shop when this site is a portfolio):
+     ask the person whether it is a new site or part of this one before changing anything.
+     A new site is `publr new` (it makes its own folder, never one inside this site), never
+     an app added here unless they say so.
 2. **Find what the task needs:** `publr find "<what you want to do>"` answers the commands
    and guide entries that fit, from the Publr in front of you. Read the entries it names.
    The whole guide is `publr agents` (its SDK, its permissions, how plugins and apps are
@@ -34,13 +44,14 @@ templates read at runtime, never compiled). It is never a modified core.
      background (`publr open` opens its admin, signed in). While it runs, every other command
      from this folder goes to it: no address or flag needed.
    - **Every session is a branch**, here and elsewhere: never change the live site. First
-     `publr --as-admin branch create --name "<the task>"` (it answers `name`, `address`: the
-     preview, and `review`), then `publr --as-admin branch locate --name <name>` for its
+     `publr branch create --name "<the task>"` (it answers `name`, `address`: the
+     preview, and `review`), then `publr branch locate --name <name>` for its
      `folder`: every file you write (`apps/`, `plugins/`, `publr.zon`) goes there. Run each
-     command from the site's folder with `--env <name>` first (`publr --env <name> --as-admin
-     record list`, `publr --env <name> plugin build --name <plugin>`). When done, end with the
-     `review` link and what changed; `publr open <review>` opens it for the person, signed in.
-     They merge it in one click.
+     command from the site's folder with `--env <name>` first (`publr --env <name>
+     record list`, `publr --env <name> plugin build --name <plugin>`). When done, end with
+     what `publr --env <name> done "<what was built, one or two lines>"` prints, as it is:
+     the preview, the review link and the admin. `publr open <review>` opens it for the
+     person, signed in. They merge it in one click.
    - Elsewhere (a server, Publr Cloud): a folder set up from the site's Overview is signed
      in and names it in `.publr/site`. Any other: `publr login <address>` prints a link its
      owner approves in that Publr's admin; then `publr --site <address> <command>`. Never
@@ -50,7 +61,8 @@ templates read at runtime, never compiled). It is never a modified core.
      `publr push` sends the work up as a branch for review (the folder is the branch: make
      none in it). When done, give the person the review link `push` prints.
 4. **Plan before code.** Say what the people running the site will see in the admin and
-   what visitors will see. Agree it with the person you work for.
+   what visitors will see, in `.publr/plan.md` (`publr new --for` starts it with what was
+   asked and the plugins that fit). Agree it with the person you work for.
 
 ## Decide where each need goes
 
@@ -58,8 +70,8 @@ Walk this ladder for every requirement. Stop at the first rung that works.
 
 1. **It already exists.** First `publr find "<what you want to do>"`: the commands and guide
    entries that fit the task. Then `publr <namespace> <verb> --help` on what it found,
-   and the plugins installed (`publr --as-admin plugin list`; on a site
-   elsewhere `publr plugin list`, since your device is who you are there).
+   and the plugins installed (`publr plugin list`). Your commands run as the site's agent
+   device, here and elsewhere: never pass `--as-admin` or `--as`, which are the person's.
    **Or Publr's marketplace has it.** Before building a feature, ask:
    `publr plugin find --request "<what your person asked, in their words>"`, then
    `publr plugin install --name <name>` for each plugin it answers (its requirements come

@@ -21,6 +21,7 @@ const deploy_command = @import("commands/deploy.zig");
 const seed_command = @import("commands/seed.zig");
 const report_command = @import("commands/report.zig");
 const screenshot_command = @import("commands/screenshot.zig");
+const done_command = @import("commands/done.zig");
 const toolchain = @import("commands/toolchain.zig");
 const clash = @import("clash.zig");
 
@@ -38,6 +39,11 @@ const usage =
     \\
     \\  publr presets              the kinds of app a new site may start with
     \\  publr new <name>           a new site in the default folder, started, opened
+    \\                             --for "<request>": what the person asked; picks the
+    \\                             preset, answers the marketplace plugins that fit and
+    \\                             starts the plan in .publr/plan.md
+    \\                             --like <site>: that site's apps, design system and
+    \\                             plugins (installed ones at its versions), no content
     \\                             --admin-only: no front end, / opens the admin
     \\                             --preset <name> [--answer <input>=<words>...]: its
     \\                             first app from a preset (`publr presets` lists them
@@ -64,12 +70,19 @@ const usage =
     \\                             Chromium, Edge or Brave here (--env <branch>: as the branch
     \\                             shows it; --width 390: a phone's; --full: the whole page,
     \\                             not the window; --dark: its dark look; --out <file.png>)
+    \\  publr [--env <branch>] done [<name>] "<what was built>"
+    \\                             the finish block a session ends with: the site, its admin,
+    \\                             the branch's review link or Put it live, and what
+    \\                             was built, in one or two lines
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
     \\                             Cloud is renamed on Cloud instead, its address unchanged
-    \\  publr upgrade <name>...    moved to the Publr Cloud runs, repaired when Cloud's Publr
-    \\                             cannot open it (--check: only say; --yes: agree to what is
-    \\                             kept aside; --all: every site)
+    \\  publr upgrade <name>...    moved to the newest Publr its host runs, once that Publr
+    \\                             checked a copy of it: every plugin, every page (--check:
+    \\                             only say what would stop it; --prompt: that as work for an
+    \\                             agent; --to <release>; --anyway: with what would stop
+    \\                             working; --yes: agree to what is kept aside; --all: every
+    \\                             site)
     \\  publr desktop [<name>]     Publr Desktop opened
     \\    desktop install [<name>]   the newest Publr Desktop put in Applications with no
     \\                               window, then opened (installed already: opened)
@@ -93,9 +106,12 @@ const usage =
     \\                               this computer's
     \\    config auto-update on|off|--unset
     \\                               sites here move to the Publr Cloud runs by themselves,
-    \\                               backed up first (not set: only while Publr Desktop runs)
+    \\                               each only when that Publr checked a copy of it and
+    \\                               everything works (not set: only while Desktop runs)
     \\  publr versions             the Publr releases kept, and which site runs which
     \\    versions use <version> <name>...|--all
+    \\    versions fetch [<version>]  a release kept for new sites, fetched now (default: the
+    \\                               one a new site runs), so later steps need no network
     \\
     \\  publr login <address>      this computer signed in to a Publr site, approved there
     \\                             --name, --scope read|write|production|publish,
@@ -140,7 +156,7 @@ pub fn main(init: std.process.Init) u8 {
         switch (err) {
             error.Usage => std.debug.print("{s}", .{usage}),
             error.NoSuchSite => std.debug.print("publr: no such site; `publr ls` lists them\n", .{}),
-            error.NotASite => {},
+            error.NotASite, error.BadConfig, error.ConfigNewer => {},
             else => std.debug.print("publr: {t}\n", .{err}),
         }
 
@@ -150,6 +166,7 @@ pub fn main(init: std.process.Init) u8 {
 
 pub const Command = enum {
     new,
+    done,
     presets,
     init,
     ls,
@@ -190,6 +207,13 @@ pub const Command = enum {
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+
+    // Before the config is read: other commands ask it (`core.command`), whatever the config.
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--version")) {
+        try print_version(init, arena);
+        return 0;
+    }
+
     var config = try Config.load(init.io, arena, init.environ_map);
 
     var words: []const []const u8 = args[1..];
@@ -245,7 +269,7 @@ fn run(init: std.process.Init) !u8 {
         return hand_on(init, &config, globals.env, words);
     };
 
-    if (globals.env != null and chosen != .logs and chosen != .screenshot) {
+    if (globals.env != null and chosen != .logs and chosen != .screenshot and chosen != .done) {
         std.debug.print("publr: --env names a branch of a site on Cloud, for a command sent " ++
             "to it (`publr --site <address> --env <branch> <command>`); `{s}` is this " ++
             "command's own and takes none\n", .{words[0]});
@@ -305,6 +329,7 @@ fn run(init: std.process.Init) !u8 {
         .setup => return setup_command.run(init, out, rest),
         .skill => return skill_command.run(init, out, rest),
         .screenshot => return screenshot(init, &config, out, rest, globals.env),
+        .done => return done(&config, out, rest, globals.env),
         .pack => return pack_command.pack(&config, out, rest),
         .unpack => return pack_command.unpack(&config, out, rest),
         .clone => return clone_command.run(init, &config, out, rest, self_path),
@@ -313,7 +338,7 @@ fn run(init: std.process.Init) !u8 {
         .deploy => return deploy_command.run(init, &config, out, rest),
         .zig => return toolchain.run(init, rest),
         .help, .@"--help", .@"-h" => try out.writeAll(usage),
-        .@"--version" => try out.print("publr {s}\n", .{version}),
+        .@"--version" => try print_version(init, arena),
     }
 
     return 0;
@@ -611,12 +636,30 @@ fn hand_on(
         try this_computer(init, config, &stdout.interface);
         try stdout.interface.flush();
     }
+
     const err = std.process.replace(init.io, .{
         .argv = argv.items,
     });
 
     std.debug.print("publr: could not run {s}: {t}\n", .{ publr, err });
     return err;
+}
+
+/// `publr 0.3.5 (Publr Desktop)`: the version and where this copy came from (Publr Desktop,
+/// Homebrew or install.sh; nothing for one built from source).
+fn print_version(init: std.process.Init, arena: std.mem.Allocator) !void {
+    var buffer: [256]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    const self_path = try std.process.executablePathAlloc(init.io, arena);
+
+    if (core.desktop.origin(init.io, arena, init.environ_map, self_path)) |from| {
+        try out.print("publr {s} ({s})\n", .{ version, from });
+    } else {
+        try out.print("publr {s}\n", .{version});
+    }
+
+    try out.flush();
 }
 
 /// Which `publr` runs and whether Publr Desktop is installed, ahead of `publr agents`'
@@ -627,7 +670,7 @@ fn this_computer(init: std.process.Init, config: *const Config, out: *std.Io.Wri
 
     try out.print("# This computer\n\n", .{});
 
-    if (core.desktop.origin(config.environ, self_path)) |from| {
+    if (core.desktop.origin(init.io, config.arena, config.environ, self_path)) |from| {
         try out.print("- This `publr`: {s} ({s}), version {s}\n", .{ self_path, from, version });
     } else {
         try out.print("- This `publr`: {s}, version {s}\n", .{ self_path, version });
@@ -643,6 +686,7 @@ fn this_computer(init: std.process.Init, config: *const Config, out: *std.Io.Wri
         try out.print("- Publr Desktop: not on this system (macOS only for now)\n\n", .{});
     }
 }
+
 /// The sites named, the site around this folder when none is, or every site for `--all`.
 fn many(config: *const Config, rest: []const []const u8) ![]Site {
     const sites = try Sites.find(config);
@@ -670,11 +714,22 @@ fn upgrade_of(config: *const Config, out: *std.Io.Writer, rest: []const []const 
     var flags: upgrade_command.Flags = .{};
     var names: std.ArrayList([]const u8) = .empty;
 
-    for (rest) |word| {
-        if (std.mem.eql(u8, word, "--check")) {
+    var skip = false;
+
+    for (rest, 0..) |word, index| {
+        if (skip) {
+            skip = false;
+        } else if (std.mem.eql(u8, word, "--check")) {
             flags.check = true;
         } else if (std.mem.eql(u8, word, "--yes")) {
             flags.yes = true;
+        } else if (std.mem.eql(u8, word, "--anyway")) {
+            flags.anyway = true;
+        } else if (std.mem.eql(u8, word, "--prompt")) {
+            flags.prompt = true;
+        } else if (std.mem.eql(u8, word, "--to") and index + 1 < rest.len) {
+            flags.to = rest[index + 1];
+            skip = true;
         } else {
             try names.append(config.arena, word);
         }
@@ -719,6 +774,8 @@ fn new(
     var options: core.project.Options = .{};
     var preset: []const u8 = "";
     var answers: std.ArrayList(core.presets.Answer) = .empty;
+    var request: []const u8 = "";
+    var like: []const u8 = "";
     var index: usize = 0;
 
     while (index < rest.len) : (index += 1) {
@@ -726,6 +783,16 @@ fn new(
 
         if (std.mem.eql(u8, word, "--admin-only")) {
             options.admin_only = true;
+        } else if (std.mem.eql(u8, word, "--for") and index + 1 < rest.len) {
+            index += 1;
+            request = std.mem.trim(u8, rest[index], " \t\n");
+
+            if (request.len == 0 or request.len > core.plan.request_len_max) {
+                return error.Usage;
+            }
+        } else if (std.mem.eql(u8, word, "--like") and index + 1 < rest.len) {
+            index += 1;
+            like = rest[index];
         } else if (std.mem.eql(u8, word, "--preset") and index + 1 < rest.len) {
             index += 1;
             preset = rest[index];
@@ -775,6 +842,36 @@ fn new(
         return error.Usage;
     }
 
+    // Like another site: its apps, plugins and design, so no preset and no starter.
+    const like_site: ?Site = if (like.len > 0) blk: {
+        if (preset.len > 0) {
+            return error.Usage;
+        }
+
+        const sites = try Sites.find(config);
+
+        options.admin_only = true;
+        break :blk try sites.named(like);
+    } else null;
+
+    // What the person asked picks the preset, unless one is named (or the site has no front
+    // end): a release with no presets keeps Publr's starter.
+    var pick: ?core.plan.Pick = null;
+
+    if (request.len > 0 and preset.len == 0 and !options.admin_only) {
+        const all = core.presets.list(config) catch &.{};
+
+        pick = core.plan.fitting_preset(all, request);
+
+        if (pick) |picked| {
+            preset = picked.preset;
+
+            if (picked.answer) |answer| {
+                try answers.append(config.arena, answer);
+            }
+        }
+    }
+
     // A preset brings the app: the project starts with none, and Publr's starter is not written.
     if (preset.len > 0) {
         if (options.admin_only) {
@@ -798,6 +895,25 @@ fn new(
 
     try out.print("created {s} in {s}\n", .{ site.name, site.folder });
 
+    if (like_site) |other| {
+        const copied = try core.like.copy(init, config, self_path, other, site);
+
+        try out.print("  like   {s}: {d} apps, {d} installed plugins; no content\n", .{
+            other.name,
+            copied.apps.len,
+            copied.plugins.len,
+        });
+
+        for (copied.not_copied) |plugin| {
+            try out.print("  not brought  {s}: {s} could not hand it over; in the new site's folder, " ++
+                "`publr plugin install --name {s}` if it is in the marketplace\n", .{ plugin, other.name, plugin });
+        }
+
+        for (copied.not_enabled) |problem| {
+            try out.print("  not enabled  {s}\n", .{problem});
+        }
+    }
+
     if (preset.len > 0) {
         const applied = try core.presets.apply(config, site, preset, answers.items);
 
@@ -817,12 +933,64 @@ fn new(
         try out.print("  zone   {s}\n", .{zone});
     }
 
+    if (request.len > 0) {
+        try out.flush();
+        try plan_for(config, out, site, publr, request, pick);
+    }
+
     try invite(config, out);
+    try out.print("\nNext: cd {s} && publr agents\n", .{site.folder});
     try out.flush();
 
     if (shown != .opened) {
         _ = try show_link(init, out, shown, try core.sign_on.entry(config, &site, publr, "/admin"));
     }
+}
+
+/// What fits the person's request, answered and written as the start of the site's plan
+/// (`.publr/plan.md`): the preset it started from and the marketplace's plugins. Nothing is
+/// installed: the agent agrees the plan with the person first.
+fn plan_for(
+    config: *Config,
+    out: *std.Io.Writer,
+    site: Site,
+    publr: []const u8,
+    request: []const u8,
+    pick: ?core.plan.Pick,
+) !void {
+    std.debug.print("publr: asking the marketplace which plugins fit…\n", .{});
+
+    const found = core.plan.find_plugins(config, publr, site.folder, request);
+    const path = try core.plan.write(config, site.folder, .{
+        .site = site.name,
+        .request = request,
+        .pick = pick,
+        .found = found,
+    });
+
+    try out.print("\nFits \"{s}\":\n", .{request});
+
+    if (pick) |picked| {
+        try out.print("  preset  {s} ({s})\n", .{ picked.preset, picked.label });
+    }
+
+    switch (found) {
+        .plugins => |plugins| {
+            if (plugins.len == 0) {
+                try out.print("  plugins none in the marketplace; build what it needs\n", .{});
+            }
+
+            for (plugins) |plugin| {
+                try out.print("  plugin  {s}: {s}\n", .{ plugin.name, plugin.summary });
+            }
+        },
+        .unavailable => try out.print("  plugins this Publr cannot ask the marketplace\n", .{}),
+        .failed => |why| try out.print("  plugins the marketplace could not be asked ({s})\n", .{why}),
+    }
+
+    try out.print("\nPlan: {s}\nWrite what the visitor and the admin will see there, agree it " ++
+        "with the person, then build (install the plugins you keep with `publr plugin " ++
+        "install --name <name>`).\n", .{path});
 }
 
 /// The kinds of app a new project may start with, from the Publr it would run.
@@ -950,7 +1118,7 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     }
 
     if (local_only) {
-        try out.print("\nlocal only: Publr Cloud's Publr cannot open its database; `publr upgrade <name>` repairs it\n", .{});
+        try out.print("\nlocal only: it runs a Publr newer than Publr Cloud does, or one Cloud cannot open the database of\n", .{});
     }
 
     // What is here shows before Cloud is asked.
@@ -1498,6 +1666,24 @@ fn screenshot(
     });
 }
 
+/// `publr done [<name>] "<what was built>"`: the site here, or the one named.
+fn done(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, env: ?[]const u8) !u8 {
+    const site = switch (rest.len) {
+        1 => try one(config, null),
+        2 => try one(config, rest[0]),
+        else => {
+            std.debug.print("{s}", .{done_command.usage});
+            return 2;
+        },
+    };
+
+    if (env) |branch| {
+        _ = try branch_log_path(config.arena, site, branch);
+    }
+
+    return done_command.run(config, out, site, env, rest[rest.len - 1]);
+}
+
 /// `data/branches/<branch>/data/serve.log` in the site's folder; a name that is no branch's
 /// slug (lower-case letters, digits and `-`) is refused before it reaches a path.
 fn branch_log_path(arena: std.mem.Allocator, site: Site, branch: []const u8) ![]const u8 {
@@ -1605,6 +1791,7 @@ fn desktop(init: std.process.Init, config: *const Config, out: *std.Io.Writer, r
 
     if (install) {
         try out.print("Publr Desktop is in {s}\n", .{bundle});
+        try hand_over(config, out, bundle);
     }
 
     try out.flush();
@@ -1685,6 +1872,80 @@ fn install_desktop(config: *const Config, out: *std.Io.Writer) ![]const u8 {
     try cwd.rename(fresh, cwd, bundle, io);
 
     return bundle;
+}
+
+/// One `publr` per machine: `~/.local/bin/publr` made a link to the command inside the Desktop
+/// just installed, so the agent's next `publr` is Desktop's, with no new shell. The copy running
+/// now (install.sh's) is replaced, and said so here; a file there this command cannot vouch
+/// for is left for Desktop to sort out as it starts (`command_line.zig`). Another `publr`
+/// earlier on the PATH (Homebrew's) is named, not touched.
+fn hand_over(config: *const Config, out: *std.Io.Writer, bundle: []const u8) !void {
+    const io = config.io;
+    const arena = config.arena;
+    const cwd = std.Io.Dir.cwd();
+    const home = config.environ.get("HOME") orelse return error.NoHome;
+    const bin = try std.fs.path.join(arena, &.{ home, ".local", "bin" });
+    const at = try std.fs.path.join(arena, &.{ bin, "publr" });
+    const target = try std.fs.path.join(arena, &.{ bundle, "Contents", "MacOS", "publr" });
+    const self_path = try std.process.executablePathAlloc(io, arena);
+    const self_real = cwd.realPathFileAlloc(io, self_path, arena) catch self_path;
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var replaced_copy = false;
+
+    if (cwd.readLink(io, at, &buffer)) |length| {
+        if (!std.mem.eql(u8, buffer[0..length], target)) {
+            try cwd.deleteFile(io, at);
+        }
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        error.NotLink => {
+            const at_real = cwd.realPathFileAlloc(io, at, arena) catch at;
+
+            if (!std.mem.eql(u8, at_real, self_real)) {
+                return;
+            }
+
+            try cwd.deleteFile(io, at);
+            replaced_copy = true;
+        },
+        else => return err,
+    }
+
+    if (cwd.access(io, at, .{})) |_| {} else |_| {
+        try cwd.createDirPath(io, bin);
+        try cwd.symLink(io, target, at, .{});
+    }
+
+    if (replaced_copy) {
+        try out.print("~/.local/bin/publr is now Publr Desktop's command, updated with the app; " ++
+            "the copy installed there before is gone\n", .{});
+    }
+
+    const first = first_on_path(config, arena) orelse return;
+    const first_real = cwd.realPathFileAlloc(io, first, arena) catch first;
+
+    if (!std.mem.eql(u8, first_real, target)) {
+        const from = core.desktop.origin(io, arena, config.environ, first_real) orelse "installed separately";
+        // Homebrew's is the person's to remove, not this command's.
+        const how = if (std.mem.eql(u8, from, "Homebrew")) "run `brew uninstall publr`" else "remove it";
+
+        try out.print("note: `publr` on the PATH is still {s} ({s}), before Publr Desktop's " ++
+            "{s}; {s} so one `publr` runs\n", .{ first, from, at, how });
+    }
+}
+
+/// The first `publr` on the PATH, as a shell would run it.
+fn first_on_path(config: *const Config, arena: std.mem.Allocator) ?[]const u8 {
+    const path = config.environ.get("PATH") orelse return null;
+    var dirs = std.mem.tokenizeScalar(u8, path, ':');
+
+    while (dirs.next()) |dir| {
+        const candidate = std.fs.path.join(arena, &.{ dir, "publr" }) catch continue;
+
+        if (std.Io.Dir.cwd().access(config.io, candidate, .{})) |_| return candidate else |_| {}
+    }
+
+    return null;
 }
 
 /// The invitation, for the agent to ask the person in, with what a yes runs; only when
@@ -1863,6 +2124,20 @@ fn versions_command(config: *const Config, out: *std.Io.Writer, rest: []const []
         return;
     }
 
+    // The release a new site would run (as `publr new` picks it), kept now: install.sh asks
+    // for it, so the install is the one step that needs the network.
+    if (std.mem.eql(u8, rest[0], "fetch")) {
+        if (rest.len > 2) {
+            return error.Usage;
+        }
+
+        const wanted = if (rest.len == 2) rest[1] else try compat.cloud_release(config);
+        const path = try versions.kept(config, wanted);
+
+        try out.print("publr: Publr {s} kept for new sites, at {s}\n", .{ wanted, path });
+        return;
+    }
+
     if (!std.mem.eql(u8, rest[0], "use") or rest.len < 3) {
         return error.Usage;
     }
@@ -1896,6 +2171,7 @@ test {
     std.testing.refAllDecls(setup_command);
     std.testing.refAllDecls(skill_command);
     std.testing.refAllDecls(screenshot_command);
+    std.testing.refAllDecls(done_command);
     std.testing.refAllDecls(plugin_build_command);
     std.testing.refAllDecls(plugin_module_command);
     std.testing.refAllDecls(pack_command);
