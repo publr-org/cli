@@ -486,7 +486,7 @@ fn stopped_because(err: anyerror) []const u8 {
 
 /// A folder's name for a site given by its address: its first name, without the admin's
 /// part (`test-m964yr--admin.publr.app` is `test-m964yr`, `admin.example.com` `example`).
-fn name_of(address: []const u8) []const u8 {
+pub fn name_of(address: []const u8) []const u8 {
     std.debug.assert(address.len > 0);
 
     const scheme_end = if (std.mem.indexOf(u8, address, "://")) |at| at + 3 else 0;

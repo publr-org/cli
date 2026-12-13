@@ -456,6 +456,11 @@ fn default_name(arena: std.mem.Allocator) ![]const u8 {
 pub fn open_browser(init: std.process.Init, link: []const u8) void {
     std.debug.assert(link.len > 0);
 
+    // `PUBLR_NO_BROWSER`: nothing opened (tests, scripts); the link is printed where asked.
+    if (init.environ_map.get("PUBLR_NO_BROWSER") != null) {
+        return;
+    }
+
     const opener = switch (builtin.os.tag) {
         .macos => "open",
         .linux => if (init.environ_map.get("DISPLAY") != null or

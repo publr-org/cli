@@ -18,6 +18,9 @@ pub const Site = struct {
     token: []const u8,
     email: []const u8 = "",
     scope: []const u8 = "",
+    /// For `.tools`: which AI tool's device it is (`claude`, `codex`), each tool its own
+    /// on each site; "" for one every tool uses (the Cloud grant). The person's: always "".
+    tool: []const u8 = "",
     /// For this run only, never kept here: the ID token the site's Google proxy takes
     /// (`gate.zig`), when it has one.
     proxy: ?[]const u8 = null,
@@ -119,7 +122,7 @@ pub const Place = struct {
     environ: *const std.process.Environ.Map,
 };
 
-fn place_of(init: std.process.Init) Place {
+pub fn place_of(init: std.process.Init) Place {
     return .{
         .io = init.io,
         .arena = init.arena.allocator(),
@@ -241,7 +244,10 @@ pub fn put_at(place: Place, holder: Holder, site: Site) !void {
     var kept: std.ArrayList(Site) = .empty;
 
     for (sites) |existing| {
-        if (!std.mem.eql(u8, existing.address, site.address)) {
+        const same = std.mem.eql(u8, existing.address, site.address) and
+            std.mem.eql(u8, existing.tool, site.tool);
+
+        if (!same) {
             try kept.append(arena, existing);
         }
     }
@@ -254,16 +260,67 @@ pub fn put_at(place: Place, holder: Holder, site: Site) !void {
     try save(place, holder, kept.items);
 }
 
-/// Forgets what was kept for `address`. False when nothing was.
+/// The tool's own device kept for `address`; failing that, one every tool uses.
+pub fn find_tool_of(init: std.process.Init, address: []const u8, tool: []const u8) !?Site {
+    const wanted = try normalize(init.arena.allocator(), address) orelse return null;
+    var shared: ?Site = null;
+
+    for (try load_of(init, .tools)) |site| {
+        if (!std.mem.eql(u8, site.address, wanted)) {
+            continue;
+        }
+
+        if (std.mem.eql(u8, site.tool, tool)) {
+            return try with_proxy(init, site);
+        }
+
+        if (site.tool.len == 0) {
+            shared = site;
+        }
+    }
+
+    return if (shared) |site| try with_proxy(init, site) else null;
+}
+
+/// Forgets the tool's own device kept for `address`. False when none was.
+pub fn remove_tool_at(place: Place, address: []const u8, tool: []const u8) !bool {
+    std.debug.assert(address.len > 0);
+
+    const sites = try load_at(place, .tools);
+    var kept: std.ArrayList(Site) = .empty;
+
+    for (sites) |existing| {
+        const same = std.mem.eql(u8, existing.address, address) and
+            std.mem.eql(u8, existing.tool, tool);
+
+        if (!same) {
+            try kept.append(place.arena, existing);
+        }
+    }
+
+    if (kept.items.len == sites.len) {
+        return false;
+    }
+
+    try save(place, .tools, kept.items);
+
+    return true;
+}
+
+/// Forgets what was kept for `address`, every tool's. False when nothing was.
 pub fn remove(init: std.process.Init, address: []const u8) !bool {
     return remove_of(init, .person, address);
 }
 
 pub fn remove_of(init: std.process.Init, holder: Holder, address: []const u8) !bool {
+    return remove_at(place_of(init), holder, address);
+}
+
+pub fn remove_at(place: Place, holder: Holder, address: []const u8) !bool {
     std.debug.assert(address.len > 0);
 
-    const arena = init.arena.allocator();
-    const sites = try load_of(init, holder);
+    const arena = place.arena;
+    const sites = try load_at(place, holder);
     var kept: std.ArrayList(Site) = .empty;
 
     for (sites) |existing| {
@@ -276,7 +333,7 @@ pub fn remove_of(init: std.process.Init, holder: Holder, address: []const u8) !b
         return false;
     }
 
-    try save(place_of(init), holder, kept.items);
+    try save(place, holder, kept.items);
 
     return true;
 }

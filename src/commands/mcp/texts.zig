@@ -54,8 +54,57 @@ pub fn linkable(init: std.process.Init, start: []const u8) bool {
 pub fn no_project(arena: std.mem.Allocator, start: []const u8) ![]const u8 {
     std.debug.assert(start.len > 0);
 
-    return std.fmt.allocPrint(arena, "No project folder is open (this runs in {s}). Ask " ++
-        "your person to open their project's folder in this tool, then ask again.", .{start});
+    return std.fmt.allocPrint(arena, "No project folder is open (this runs in {s}). Name " ++
+        "the site in each call with `site` (`sites` lists them), or ask your person to open " ++
+        "their project's folder in this tool.", .{start});
+}
+
+/// A session in a site's folder asked to work on another site.
+pub fn folder_decides(arena: std.mem.Allocator, label: []const u8, given: []const u8) ![]const u8 {
+    std.debug.assert(label.len > 0);
+
+    return std.fmt.allocPrint(arena, "This session works on {s}, the site its folder is, " ++
+        "and cannot be pointed at \"{s}\". To work on that site, your person opens its " ++
+        "folder in a new session, or one outside any site's folder.", .{ label, given });
+}
+
+/// A call outside a site's folder that names no site.
+pub fn name_a_site(init: std.process.Init, start: []const u8, listed: []const u8) ![]const u8 {
+    std.debug.assert(start.len > 0);
+
+    const arena = init.arena.allocator();
+    const link_hint = if (linkable(init, start))
+        " Or, when this folder is for one site, `link` it to that site."
+    else
+        "";
+
+    return std.fmt.allocPrint(arena, "This session is outside any site's folder ({s}), so " ++
+        "each call names its site with `site`. Ask your person which one if they have not " ++
+        "said.{s}\n\n{s}", .{ start, link_hint, listed });
+}
+
+pub fn no_such_site(arena: std.mem.Allocator, given: []const u8, listed: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "No site is named \"{s}\". The sites:\n\n{s}", .{
+        given,
+        listed,
+    });
+}
+
+pub fn many_sites(arena: std.mem.Allocator, given: []const u8, listed: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "More than one site is named \"{s}\": ask your " ++
+        "person which, and name it by its address (or, on this computer, its folder).\n\n{s}", .{ given, listed });
+}
+
+pub fn build_in_folder(arena: std.mem.Allocator, start: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "Plugins are built from a folder: this session is " ++
+        "outside any site's folder ({s}). Ask your person to open the site's folder, or a " ++
+        "folder linked to it, in this tool.", .{start});
+}
+
+pub fn linked_already(arena: std.mem.Allocator, folder: []const u8, address: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "This folder ({s}) works on {s}, and a session never " ++
+        "points it at another site. To work elsewhere, your person opens another folder; to " ++
+        "change what this folder works on, they remove {s}/.publr/site.", .{ folder, address, folder });
 }
 
 pub fn stopped(arena: std.mem.Allocator, folder: []const u8) ![]const u8 {

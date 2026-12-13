@@ -73,6 +73,16 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, dashboard: []const u8) !
     return 0;
 }
 
+/// Who signs in at Cloud's approve page: this command for the account, or the AI tools on
+/// this computer for every project (`cloud_tools.zig`).
+pub const Client = struct {
+    id: []const u8,
+    /// More of the query, from `&`, already escaped: the tools' device name.
+    more: []const u8 = "",
+    /// What the browser's page says once the person said yes.
+    done: []const u8 = "Signed in to Publr Cloud",
+};
+
 /// The browser opened on Cloud's sign-in; the token for the code it comes back with.
 fn signed_in(
     init: std.process.Init,
@@ -80,7 +90,22 @@ fn signed_in(
     out: *std.Io.Writer,
     dashboard: []const u8,
 ) ![]const u8 {
+    return signed_in_as(init, arena, out, dashboard, .{
+        .id = client_id,
+    });
+}
+
+/// The browser opened on Cloud's approve page for `client`; the token for the code it comes
+/// back with.
+pub fn signed_in_as(
+    init: std.process.Init,
+    arena: std.mem.Allocator,
+    out: *std.Io.Writer,
+    dashboard: []const u8,
+    client: Client,
+) ![]const u8 {
     std.debug.assert(dashboard.len > 0);
+    std.debug.assert(client.id.len > 0);
 
     const encoder = std.base64.url_safe_no_pad.Encoder;
     var verifier_bytes: [32]u8 = undefined;
@@ -113,18 +138,18 @@ fn signed_in(
     const escaped_back = std.fmt.alt(component, .formatEscaped);
     const page = try std.fmt.allocPrint(arena, "{s}/oauth/authorize?response_type=code" ++
         "&client_id={s}&redirect_uri={f}&code_challenge={s}&code_challenge_method=S256" ++
-        "&state={s}", .{ dashboard, client_id, escaped_back, challenge, state });
+        "&state={s}{s}", .{ dashboard, client.id, escaped_back, challenge, state, client.more });
 
     try out.print("Approve this computer in the browser: {s}\n", .{page});
     try out.flush();
     login.open_browser(init, page);
 
-    const code = try code_from(init.io, arena, &listener, state, "Publr Cloud");
+    const code = try code_from(init.io, arena, &listener, state, client.done);
     const form = try std.fmt.allocPrint(arena, "grant_type=authorization_code&code={s}" ++
         "&code_verifier={s}&client_id={s}&redirect_uri={f}", .{
         code,
         verifier,
-        client_id,
+        client.id,
         escaped_back,
     });
 
@@ -132,16 +157,16 @@ fn signed_in(
 }
 
 /// The code the browser comes back with, once; the person's no or a wrong state refuses.
-/// `place` names what they signed in to, on the page the browser lands on.
+/// `done` is what the page the browser lands on says after a yes.
 pub fn code_from(
     io: std.Io,
     arena: std.mem.Allocator,
     listener: *std.Io.net.Server,
     state: []const u8,
-    place: []const u8,
+    done: []const u8,
 ) ![]const u8 {
     std.debug.assert(state.len > 0);
-    std.debug.assert(place.len > 0);
+    std.debug.assert(done.len > 0);
 
     var tries: u32 = 0;
 
@@ -168,9 +193,8 @@ pub fn code_from(
         }
 
         const found = try callback_of(arena, target["/callback?".len..], state);
-        const signed = try std.fmt.allocPrint(arena, "Signed in to {s}", .{place});
         const body = try std.fmt.allocPrint(arena, back_page, if (found != null)
-            .{ signed, "You can close this tab and go back to the terminal." }
+            .{ done, "You can close this tab and go back to the terminal." }
         else
             .{ "Sign-in cancelled", "Nothing was signed in. You can close this tab." });
 
