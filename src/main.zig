@@ -77,10 +77,11 @@ const usage =
     \\                             Cloud is renamed on Cloud instead
     \\  publr upgrade <name>...    moved to the newest Publr its host runs, once that Publr
     \\                             checked a copy of it: every plugin, every page (--check:
-    \\                             only say what would stop it; --prompt: that as work for an
-    \\                             agent; --to <release>; --anyway: with what would stop
-    \\                             working; --yes: agree to what is kept aside; --all: every
-    \\                             site)
+    \\                             only say what would stop it; --report: that, and every page
+    \\                             on both releases side by side in your browser; --prompt: as
+    \\                             work for an agent; --to <release>; --anyway: with what would
+    \\                             stop working; --yes: agree to what is kept aside; --all:
+    \\                             every site)
     \\  publr desktop [<name>]     Publr Desktop opened
     \\    desktop install [<name>]   the newest Publr Desktop put in Applications with no
     \\                               window, then opened (installed already: opened)
@@ -707,6 +708,10 @@ fn upgrade_of(config: *const Config, out: *std.Io.Writer, rest: []const []const 
             skip = false;
         } else if (std.mem.eql(u8, word, "--check")) {
             flags.check = true;
+        } else if (std.mem.eql(u8, word, "--report")) {
+            // Only looks, as --check does.
+            flags.check = true;
+            flags.report = true;
         } else if (std.mem.eql(u8, word, "--yes")) {
             flags.yes = true;
         } else if (std.mem.eql(u8, word, "--anyway")) {
