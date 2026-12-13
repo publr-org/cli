@@ -22,7 +22,7 @@ templates read at runtime, never compiled). It is never a modified core.
    - A folder with `.publr/site` builds the Publr that file names, running elsewhere (a
      server, Publr Cloud): every command from the folder goes to that site, no address or
      flag needed.
-   - Neither: `publr ls` lists the sites on this computer; ask which one, or make one with
+   - Neither: `publr ls` lists the person's sites, here, on Cloud and self-hosted; ask which one, or make one with
      `publr new <name>`.
 2. **Find what the task needs:** `publr find "<what you want to do>"` answers the commands
    and guide entries that fit, from the Publr in front of you. Read the entries it names.

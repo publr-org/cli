@@ -102,6 +102,27 @@ pub fn write_clone(config: *const Config, folder: []const u8, link: Clone) !void
     });
 }
 
+/// The address of the site elsewhere `folder` is a copy of, read and never made; null for a
+/// folder that is none's.
+pub fn address_of(config: *const Config, folder: []const u8) !?[]const u8 {
+    if (try read_cloud(config, folder)) |link| {
+        return link.address;
+    }
+
+    const path = try std.fs.path.join(config.arena, &.{ folder, clone_path });
+    const limit: std.Io.Limit = .limited(link_bytes_max);
+    const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, limit) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    const link = try std.json.parseFromSliceLeaky(Clone, config.arena, text, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
+
+    return link.site;
+}
+
 /// Whether `folder` is linked to a site elsewhere: a clone or a deployed folder.
 pub fn linked(config: *const Config, folder: []const u8) bool {
     for ([_][]const u8{ clone_path, cloud_name }) |name| {

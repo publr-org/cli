@@ -157,7 +157,7 @@ pub fn entry(config: *const Config, site: *Site, publr: []const u8, back: []cons
 
 /// The account `site` signs in as: the one it remembers while that is still an active admin,
 /// else the earliest active admin; empty when it has none.
-fn first_admin(config: *const Config, site: Site, publr: []const u8) ![]const u8 {
+pub fn first_admin(config: *const Config, site: Site, publr: []const u8) ![]const u8 {
     const User = struct {
         email: []const u8,
         roles: []const []const u8 = &.{},

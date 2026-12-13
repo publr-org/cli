@@ -48,13 +48,15 @@ const usage =
     \\                             --time-zone <name>: its time zone (Europe/Warsaw), not
     \\                             the default (else this computer's)
     \\  publr init [<path>]        that folder made a site, or set up and listed (.: here)
-    \\  publr ls [--json]          every site in every listed folder
+    \\  publr ls [--json]          every site: on this computer (in every listed folder), on
+    \\                             Cloud, and the self-hosted ones signed in to
     \\  publr start <name>...      start sites in the background
     \\  publr stop <name>...       stop sites (--all: every one)
     \\  publr restart <name>...    stop, then start
     \\  publr open [<name>] [path] the admin in your browser, signed in (or any page: / )
     \\                             --print: the signed-in link instead (good for a minute, once)
     \\                             a whole address on the site opens at its path (a review)
+    \\                             a Cloud project's name or a self-hosted site's address: its admin
     \\  publr logs [<name>]        the end of the site's server log (--env <branch>: that
     \\                             branch's, which says why its preview fails)
     \\  publr screenshot [<name>] [<path>]
@@ -64,7 +66,7 @@ const usage =
     \\                             not the window; --dark: its dark look; --out <file.png>)
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
-    \\                             Cloud is renamed on Cloud instead
+    \\                             Cloud is renamed on Cloud instead, its address unchanged
     \\  publr upgrade <name>...    moved to the Publr Cloud runs, repaired when Cloud's Publr
     \\                             cannot open it (--check: only say; --yes: agree to what is
     \\                             kept aside; --all: every site)
@@ -89,6 +91,9 @@ const usage =
     \\    config time-zone <name>|--unset
     \\                               every new site's time zone (Europe/Warsaw); not set:
     \\                               this computer's
+    \\    config auto-update on|off|--unset
+    \\                               sites here move to the Publr Cloud runs by themselves,
+    \\                               backed up first (not set: only while Publr Desktop runs)
     \\  publr versions             the Publr releases kept, and which site runs which
     \\    versions use <version> <name>...|--all
     \\
@@ -97,7 +102,9 @@ const usage =
     \\                             --no-browser, --claim <code>, --sign-on <token>
     \\  publr logout [<address>]   signed out there, and forgotten here
     \\  publr whoami [<address>]   who this computer is there, and what it may do
-    \\  publr cloud login          this computer signed in to Publr Cloud (--cloud <dashboard>)
+    \\  publr cloud login          this computer signed in to Publr Cloud (--cloud <dashboard>),
+    \\                             Publr Desktop with it
+    \\  publr cloud logout         signed out there, in Publr Desktop too
     \\  publr deploy               this site made a Publr Cloud project (also `cloud deploy`)
     \\                             --space, --slug <address>, --name, --cloud <dashboard>
     \\  publr clone <address>      a site brought down into the default folder, on its release,
@@ -313,14 +320,15 @@ fn run(init: std.process.Init) !u8 {
 }
 
 /// The command's own, from the first words; null for every other command, which goes to a
-/// site's Publr. Of `cloud`, `cloud login` and `cloud deploy` are the command's.
+/// site's Publr. Of `cloud`, `login`, `logout` and `deploy` are the command's.
 pub fn own(words: []const []const u8) ?Command {
     std.debug.assert(words.len > 0);
 
     const chosen = std.meta.stringToEnum(Command, words[0]) orelse return null;
 
     const cloud_own = words.len >= 2 and
-        (std.mem.eql(u8, words[1], "login") or std.mem.eql(u8, words[1], "deploy"));
+        (std.mem.eql(u8, words[1], "login") or std.mem.eql(u8, words[1], "logout") or
+            std.mem.eql(u8, words[1], "deploy"));
 
     if (chosen == .cloud and !cloud_own) {
         return null;
@@ -515,13 +523,12 @@ const Asking = struct {
     }
 };
 
-/// `cloud login [--cloud <dashboard>]`.
+/// `cloud login|logout [--cloud <dashboard>]`.
 fn cloud(init: std.process.Init, out: *std.Io.Writer, rest: []const []const u8) !u8 {
     std.debug.assert(rest.len > 0);
 
     const words = rest[1..];
-    var dashboard = init.environ_map.get(core.cloud_login.dashboard_variable) orelse
-        core.cloud_login.dashboard_default;
+    var dashboard = core.cloud_login.dashboard_of(init.environ_map);
 
     if (words.len == 2 and std.mem.eql(u8, words[0], "--cloud")) {
         dashboard = words[1];
@@ -529,7 +536,13 @@ fn cloud(init: std.process.Init, out: *std.Io.Writer, rest: []const []const u8) 
         return error.Usage;
     }
 
-    return core.cloud_login.run(init, out, std.mem.trimEnd(u8, dashboard, "/"));
+    dashboard = std.mem.trimEnd(u8, dashboard, "/");
+
+    if (std.mem.eql(u8, rest[0], "logout")) {
+        return core.login.logout(init, out, dashboard);
+    }
+
+    return core.cloud_login.run(init, out, dashboard);
 }
 
 /// Every other command: run by the Publr of the site around this folder, in its folder,
@@ -777,13 +790,6 @@ fn new(
         return error.BadName;
     }
 
-    // No default account email set: the Cloud account this computer signed in as.
-    if (options.admin.len == 0 and config.admin.len == 0) {
-        if (try core.credentials.find(init, core.cloud_login.dashboard_default)) |account| {
-            options.admin = account.email;
-        }
-    }
-
     // The folder first, its tab open in Desktop ("Starting…") while its release is fetched
     // and its server started.
     const folder = try core.project.place(config, chosen, options);
@@ -802,6 +808,9 @@ fn new(
     try print_links(config, out, site);
 
     const publr = try versions.binary_for(config, site);
+
+    _ = try print_admin(config, out, site, publr);
+
     const zone = core.project.time_zone_of(config, publr, site.folder);
 
     if (zone.len > 0) {
@@ -869,7 +878,10 @@ fn init_folder(
 
     try out.print("{s} is a site, listed: {s}\n", .{ site.name, site.folder });
     try print_links(config, out, site);
-    try out.print("  publr open {s}   opens the admin, signed in\n", .{site.name});
+
+    if (try print_admin(config, out, site, try versions.binary_for(config, site))) {
+        try out.print("  publr open {s}   opens the admin, signed in\n", .{site.name});
+    }
 }
 
 fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !void {
@@ -894,8 +906,7 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     }
 
     if (sites.all.len == 0) {
-        try out.print("no sites yet: publr new <name>\n", .{});
-        return;
+        try out.print("no sites on this computer yet: publr new <name>\n", .{});
     }
 
     var entry: []const u8 = "";
@@ -941,20 +952,96 @@ fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !v
     if (local_only) {
         try out.print("\nlocal only: Publr Cloud's Publr cannot open its database; `publr upgrade <name>` repairs it\n", .{});
     }
+
+    // What is here shows before Cloud is asked.
+    try out.flush();
+    try list_elsewhere(config, out, sites);
+}
+
+/// The sites not on this computer: the Cloud account's projects, then the self-hosted sites.
+fn list_elsewhere(config: *const Config, out: *std.Io.Writer, sites: Sites) !void {
+    const away = core.elsewhere;
+    const dashboard = core.cloud_login.dashboard_of(config.environ);
+    const header = "  {s:<24} {s:<24} {s:<10} {s:<24} {s}\n";
+
+    switch (try away.cloud(config, dashboard)) {
+        .signed_out => try out.print("\nCloud: not signed in; `publr cloud login` lists your projects\n", .{}),
+        .refused => try out.print("\nCloud: the sign-in here has ended; `publr cloud login` again\n", .{}),
+        .unreachable_now => try out.print("\nCloud: could not be reached, its projects are not listed\n", .{}),
+        .account => |account| {
+            try out.print("\nCloud · {s}\n", .{account.email});
+            var count: u32 = 0;
+
+            for (account.spaces) |space| for (space.projects) |project| {
+                if (count == 0) {
+                    try out.print(header, .{ "NAME", "SPACE", "STATE", "COPY HERE", "SITE" });
+                }
+
+                count += 1;
+                try out.print(header, .{
+                    project.name,
+                    space.name,
+                    if (project.preview) "preview" else project.state,
+                    or_dash(away.copy_here(config, sites.all, project.address)),
+                    project.address,
+                });
+            };
+
+            if (count == 0) {
+                try out.print("  no projects yet: `publr deploy` in a site's folder makes one\n", .{});
+            }
+        },
+    }
+
+    const hosted = try away.self_hosted(place_of(config), dashboard);
+
+    if (hosted.len == 0) {
+        return;
+    }
+
+    try out.print("\nSelf-hosted\n  {s:<36} {s:<30} {s}\n", .{ "SITE", "SIGNED IN AS", "COPY HERE" });
+
+    for (hosted) |site| {
+        try out.print("  {s:<36} {s:<30} {s}\n", .{
+            site.address,
+            or_dash(site.email),
+            or_dash(away.copy_here(config, sites.all, site.address)),
+        });
+    }
+}
+
+fn place_of(config: *const Config) core.credentials.Place {
+    return .{
+        .io = config.io,
+        .arena = config.arena,
+        .environ = config.environ,
+    };
+}
+
+fn or_dash(text: []const u8) []const u8 {
+    return if (text.len > 0) text else "-";
 }
 
 fn list_json(config: *const Config, out: *std.Io.Writer, sites: Sites) !void {
     const Row = struct {
         name: []const u8,
-        folder: []const u8,
-        entry: []const u8,
-        running: bool,
-        publr: []const u8,
-        port: u16,
+        /// Where it is: on this computer, a Cloud project, or a self-hosted site signed in to.
+        /// The fields of a site on this computer are empty for the other two.
+        kind: enum { local, cloud, self_hosted } = .local,
+        folder: []const u8 = "",
+        entry: []const u8 = "",
+        running: bool = false,
+        publr: []const u8 = "",
+        port: u16 = 0,
         site: []const u8,
-        admin: []const u8,
+        admin: []const u8 = "",
+        /// A Cloud project's space and slug.
+        space: []const u8 = "",
+        slug: []const u8 = "",
+        /// The site on this computer that is its copy, by name.
+        copy: []const u8 = "",
         /// Where it stands against Cloud's release: `compat.Version`; null when it could not be told.
-        version: ?compat.Version,
+        version: ?compat.Version = null,
     };
     var rows: std.ArrayList(Row) = .empty;
 
@@ -971,6 +1058,36 @@ fn list_json(config: *const Config, out: *std.Io.Writer, sites: Sites) !void {
             .site = if (port > 0) try server.site_url(config.arena, site) else "",
             .admin = if (port > 0) try server.admin_url(config.arena, site) else "",
             .version = compat.of(config, site, .{}) catch null,
+        });
+    }
+
+    const away = core.elsewhere;
+    const dashboard = core.cloud_login.dashboard_of(config.environ);
+
+    switch (try away.cloud(config, dashboard)) {
+        // Said apart from the list, so a list without Cloud's projects is not taken as whole.
+        .signed_out => std.debug.print("publr: not signed in to Cloud; its projects are not listed\n", .{}),
+        .refused => std.debug.print("publr: the Cloud sign-in has ended; its projects are not listed\n", .{}),
+        .unreachable_now => std.debug.print("publr: Cloud could not be reached; its projects are not listed\n", .{}),
+        .account => |account| for (account.spaces) |space| for (space.projects) |project| {
+            try rows.append(config.arena, .{
+                .name = project.name,
+                .kind = .cloud,
+                .site = project.address,
+                .space = space.name,
+                .slug = project.slug,
+                .copy = away.copy_here(config, sites.all, project.address),
+            });
+        },
+    }
+
+    for (try away.self_hosted(place_of(config), dashboard)) |site| {
+        try rows.append(config.arena, .{
+            .name = away.name_of(site.address),
+            .kind = .self_hosted,
+            .site = site.address,
+            .admin = try std.fmt.allocPrint(config.arena, "{s}/admin", .{site.address}),
+            .copy = away.copy_here(config, sites.all, site.address),
         });
     }
 
@@ -1001,6 +1118,24 @@ fn print_links(config: *const Config, out: *std.Io.Writer, site: Site) !void {
         try server.site_url(config.arena, site),
         try server.admin_url(config.arena, site),
     });
+}
+
+/// Who administers the new site; or that nobody does yet, and what to do about it, so whoever
+/// ran the command (an agent, often) says so. True when it has an administrator.
+fn print_admin(config: *const Config, out: *std.Io.Writer, site: Site, publr: []const u8) !bool {
+    std.debug.assert(publr.len > 0);
+
+    const email = try core.sign_on.first_admin(config, site, publr);
+
+    if (email.len > 0) {
+        try out.print("  signs in as {s}\n", .{email});
+        return true;
+    }
+
+    try out.print("  no administrator yet: the admin's address above asks for the first one.\n" ++
+        "  For the next sites: `publr cloud login`, or `publr config admin <email>`.\n", .{});
+
+    return false;
 }
 
 /// The path of a whole address on the site (`http://admin.shop.localhost/admin/x` is
@@ -1076,7 +1211,23 @@ fn open(
         }
     }
 
-    var site = try one(config, name);
+    var site = one(config, name) catch |err| {
+        if (err != error.NoSuchSite or name == null) {
+            return err;
+        }
+
+        const link = try entry_elsewhere(config, name.?, back) orelse return err;
+
+        if (printed) {
+            return out.print("{s}\n", .{link});
+        }
+
+        if (try show_link(init, out, .absent, link)) {
+            try out.print("opened {s}\n", .{name.?});
+        }
+
+        return;
+    };
 
     const publr = try versions.binary_for(config, site);
 
@@ -1109,6 +1260,42 @@ fn open(
         try server.site_url(config.arena, site);
 
     try out.print("opened {s}{s}\n", .{ origin, back });
+}
+
+/// The way into the site not on this computer that `name` names: a self-hosted site by its
+/// address, where the browser keeps its own sign-in, or a Cloud project by its name or slug,
+/// signed in. Null when none is named so.
+fn entry_elsewhere(config: *const Config, name: []const u8, back: []const u8) !?[]const u8 {
+    std.debug.assert(back.len > 0 and back[0] == '/');
+
+    const away = core.elsewhere;
+    const dashboard = core.cloud_login.dashboard_of(config.environ);
+
+    for (try away.self_hosted(place_of(config), dashboard)) |site| {
+        if (away.same_site(site.address, name)) {
+            return try std.fmt.allocPrint(config.arena, "{s}{s}", .{ site.address, back });
+        }
+    }
+
+    const account = switch (try away.cloud(config, dashboard)) {
+        .account => |account| account,
+        else => return null,
+    };
+    const project = try named_project(account, name) orelse return null;
+
+    // A page of the site needs no sign-in.
+    if (!std.mem.startsWith(u8, back, "/admin")) {
+        return try std.fmt.allocPrint(config.arena, "{s}{s}", .{ project.address, back });
+    }
+
+    return away.project_entry(config, dashboard, project);
+}
+
+fn named_project(account: core.elsewhere.Account, name: []const u8) !?core.elsewhere.Project {
+    return core.elsewhere.project_named(account, name) catch |err| {
+        std.debug.print("publr: more than one Cloud project is named {s}; name it by its address\n", .{name});
+        return err;
+    };
 }
 
 /// How a site was shown in Publr Desktop.
@@ -1532,7 +1719,13 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
         }
 
         try out.print("publr           {s}\n", .{if (config.publr.len > 0) config.publr else "each site's pinned release"});
-        try out.print("admin           {s}\n", .{if (config.admin.len > 0) config.admin else "not set: the Cloud account signed in, else the setup page"});
+        const admin = try core.project.admin_email(config, .{});
+        const whose = if (config.admin.len == 0 and admin.len > 0) " (the Cloud account)" else "";
+
+        try out.print("admin           {s}{s}\n", .{
+            if (admin.len > 0) admin else "not set: not signed in to Cloud, so the setup page asks",
+            whose,
+        });
         try out.print("language        {s}\n", .{if (config.language.len > 0) config.language else "English"});
 
         if (config.time_zone.len > 0) {
@@ -1543,6 +1736,10 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
             try out.print("time zone       this computer's ({s})\n", .{computer});
         }
 
+        try out.print("auto-update     {s}\n", .{if (config.auto_update) |on|
+            (if (on) "on: sites move to the Publr Cloud runs by themselves" else "off: `publr upgrade` updates a site")
+        else
+            "not set: by themselves while Publr Desktop runs"});
         try out.print("config          {s}\n", .{try config.path(&.{core.config.file_name})});
         return;
     }
@@ -1609,6 +1806,14 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
         }
 
         config.time_zone = if (unset) "" else rest[1];
+    } else if (std.mem.eql(u8, rest[0], "auto-update") and rest.len == 2) {
+        if (std.mem.eql(u8, rest[1], "--unset")) {
+            config.auto_update = null;
+        } else if (std.mem.eql(u8, rest[1], "on") or std.mem.eql(u8, rest[1], "off")) {
+            config.auto_update = std.mem.eql(u8, rest[1], "on");
+        } else {
+            return error.Usage;
+        }
     } else if (std.mem.eql(u8, rest[0], "folders") and rest.len == 3) {
         const folder = try core.sites.absolute(config, rest[2]);
 
@@ -1628,6 +1833,13 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
     }
 
     try config.save();
+
+    // The helper does the updating without Desktop: running from now on, not from the next
+    // command that needs it.
+    if (std.mem.eql(u8, rest[0], "auto-update") and (config.auto_update orelse false)) {
+        try core.helper.ensure(config, config.command);
+    }
+
     try configure(config, out, &.{});
 }
 
@@ -1697,27 +1909,36 @@ test {
     std.testing.refAllDecls(clash);
 }
 
-test "of `cloud` only `cloud login` and `cloud deploy` are the command's own" {
+test "of `cloud` only `login`, `logout` and `deploy` are the command's own" {
     try std.testing.expectEqual(Command.cloud, own(&.{ "cloud", "login" }).?);
+    try std.testing.expectEqual(Command.cloud, own(&.{ "cloud", "logout" }).?);
     try std.testing.expectEqual(Command.cloud, own(&.{ "cloud", "deploy" }).?);
     try std.testing.expect(own(&.{ "cloud", "spaces" }) == null);
     try std.testing.expect(own(&.{ "content", "list" }) == null);
     try std.testing.expectEqual(Command.ls, own(&.{"ls"}).?);
 }
 
-/// `rename <name> <new>`: the site's folder takes the new name.
+/// `rename <name> <new>`: the site's folder takes the new name; a Cloud project, or the copy
+/// of one here, is renamed on Cloud.
 fn rename_site(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !u8 {
     if (rest.len != 2) {
         return error.Usage;
     }
 
     const sites = try Sites.find(config);
-    const site = try sites.named(rest[0]);
+    const site = sites.named(rest[0]) catch |err| {
+        return if (err == error.NoSuchSite) rename_on_cloud(config, out, rest[0], rest[1]) else err;
+    };
+
+    if (try core.links.address_of(config, site.folder)) |address| {
+        return rename_on_cloud(config, out, address, rest[1]);
+    }
+
     const renamed = core.rename.rename(config, site, rest[1]) catch |err| {
         const why = switch (err) {
             error.InvalidName => "lowercase letters, numbers and single dashes, a letter first",
             error.NameTaken => "a site or folder of that name is there already",
-            error.Linked => "it is linked to Cloud: rename it on Cloud or in Publr Desktop",
+            error.Linked => "it is a copy of a site elsewhere, which names it",
             else => return err,
         };
 
@@ -1729,6 +1950,51 @@ fn rename_site(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !
 
     return 0;
 }
+
+/// The Cloud project `named` (its name, slug or address) given the name `new_name`.
+fn rename_on_cloud(config: *const Config, out: *std.Io.Writer, named: []const u8, new_name: []const u8) !u8 {
+    const away = core.elsewhere;
+    const dashboard = core.cloud_login.dashboard_of(config.environ);
+    const name = std.mem.trim(u8, new_name, " \t");
+
+    for (try away.self_hosted(place_of(config), dashboard)) |site| {
+        if (away.same_site(site.address, named)) {
+            std.debug.print("publr: {s} is self-hosted: its name is set in its own admin, under Settings\n", .{named});
+            return 1;
+        }
+    }
+
+    const account = switch (try away.cloud(config, dashboard)) {
+        .account => |account| account,
+        .signed_out, .refused => {
+            std.debug.print("publr: {s} is not a site on this computer; for a Cloud project, " ++
+                "`publr cloud login` first\n", .{named});
+            return 1;
+        },
+        .unreachable_now => {
+            std.debug.print("publr: Cloud could not be reached; try again\n", .{});
+            return 1;
+        },
+    };
+    const project = try named_project(account, named) orelse return error.NoSuchSite;
+
+    if (name.len == 0 or name.len > project_name_len_max or std.mem.indexOfAny(u8, name, "\r\n") != null) {
+        std.debug.print("publr: a Cloud project's name is 1 to {d} characters on one line\n", .{project_name_len_max});
+        return 1;
+    }
+
+    if (!try away.rename_project(config, dashboard, project, name)) {
+        std.debug.print("publr: Cloud did not rename {s}\n", .{project.name});
+        return 1;
+    }
+
+    try out.print("{s} is now {s} on Cloud ({s})\n", .{ project.name, name, project.address });
+
+    return 0;
+}
+
+/// As Cloud's own rename takes it.
+const project_name_len_max: u32 = 60;
 
 /// A site's command run by an agent: refused as the owner, else run as the site's agent
 /// device, the person told in their browser what waits for them, the agent what they decided.

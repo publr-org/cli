@@ -323,7 +323,7 @@ fn wait(init: std.process.Init, address: []const u8, started: Started) !bool {
     return false;
 }
 
-fn logout(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8 {
+pub fn logout(init: std.process.Init, out: *std.Io.Writer, address: ?[]const u8) !u8 {
     const site = try credentials.find(init, address) orelse {
         return usage("not signed in there; name the address");
     };

@@ -35,6 +35,9 @@ pub const Config = struct {
     /// The default time zone (`config time-zone`, `Europe/Warsaw`): every new site's; empty
     /// takes this computer's.
     time_zone: []const u8 = "",
+    /// Whether sites here move to the release Publr Cloud runs by themselves (`config auto-update`);
+    /// null, not chosen: Publr Desktop updates them while it runs, the helper does not.
+    auto_update: ?bool = null,
     /// `--publr`: the Publr for this call alone, ahead of `publr`; never saved.
     call_publr: []const u8 = "",
     /// The `publr` command's own binary, which a site's start runs as the router on port 80
@@ -80,6 +83,7 @@ pub const Config = struct {
             admin_name: []const u8 = "",
             language: []const u8 = "",
             time_zone: []const u8 = "",
+            auto_update: ?bool = null,
         };
         var diagnostics: std.zon.parse.Diagnostics = undefined;
         const file = std.zon.parse.fromSlice(File, .{
@@ -103,6 +107,7 @@ pub const Config = struct {
         config.admin_name = file.admin_name;
         config.language = file.language;
         config.time_zone = file.time_zone;
+        config.auto_update = file.auto_update;
 
         return config;
     }
@@ -128,6 +133,11 @@ pub const Config = struct {
         try writer.print("    .admin_name = \"{f}\",\n", .{std.zig.fmtString(config.admin_name)});
         try writer.print("    .language = \"{f}\",\n", .{std.zig.fmtString(config.language)});
         try writer.print("    .time_zone = \"{f}\",\n", .{std.zig.fmtString(config.time_zone)});
+
+        if (config.auto_update) |on| {
+            try writer.print("    .auto_update = {},\n", .{on});
+        }
+
         try writer.writeAll("}\n");
 
         try std.Io.Dir.cwd().writeFile(config.io, .{

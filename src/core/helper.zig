@@ -4,9 +4,11 @@
 //! sends the browser back with a fresh signed link. It runs in the background, started by any
 //! command that needs it, and answers only this computer. `GET /about` says it is one, for
 //! which config and from which binary, so a helper of another config or a rebuilt binary's
-//! old one is never taken for this one.
+//! old one is never taken for this one. With `publr config auto-update on` it also updates sites
+//! that fall behind Publr Cloud's release (`auto_update.zig`).
 
 const std = @import("std");
+const auto_update = @import("auto_update.zig");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const server = @import("server.zig");
@@ -157,6 +159,10 @@ pub fn serve(init: std.process.Init) !void {
     // idle, and one waiting for a request it may never send must not hold every other.
     var connections: std.Io.Group = .init;
     defer connections.cancel(init.io);
+
+    connections.concurrent(init.io, auto_update.watch, .{init}) catch |err| {
+        std.debug.print("publr helper: updates are not looked for: {t}\n", .{err});
+    };
 
     while (true) {
         const stream = listener.accept(init.io) catch |err| {
