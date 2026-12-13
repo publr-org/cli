@@ -7,12 +7,14 @@ every other command goes to that site's Publr, so `./publr` is never typed.
 
 ```
 publr new shop            a site in ~/Publr, started, the admin opened signed in
-publr ls                  every site in every listed folder, and where each stands against Cloud
+publr ls                  every site: on this computer (and where each stands against Cloud), on
+                          Cloud, and the self-hosted ones this computer is signed in to
 publr start|stop|restart  one or more sites (stop --all)
 publr open shop [path]    the admin in your browser, signed in (--print: just the link)
 publr logs shop           the end of its server log
 publr rm shop [--yes]     stop it and move it to its folder's .trash
 publr rename shop store   its folder renamed (running: restarted); a Cloud site on Cloud
+publr cloud login         this computer signed in to Cloud, Publr Desktop with it
 publr upgrade shop        moved to the newest Publr its host runs, once it checked a copy of it
                           (--check: only say what would stop it; --prompt: that for an agent)
 publr init [<path>]       a folder made a site, or an existing one listed

@@ -209,6 +209,20 @@ pub fn find_of(init: std.process.Init, holder: Holder, address: ?[]const u8) !?S
     return null;
 }
 
+/// The device kept for `address`, as it was kept: no proxy's token. Desktop and the core's
+/// own lookups take it this way.
+pub fn find_at(place: Place, holder: Holder, address: []const u8) !?Site {
+    const wanted = try normalize(place.arena, address) orelse return null;
+
+    for (try load_at(place, holder)) |site| {
+        if (std.mem.eql(u8, site.address, wanted)) {
+            return site;
+        }
+    }
+
+    return null;
+}
+
 /// The site with its proxy's token for this run, when it is behind one.
 fn with_proxy(init: std.process.Init, site: Site) !Site {
     std.debug.assert(site.address.len > 0);
@@ -364,12 +378,15 @@ fn save(place: Place, holder: Holder, sites: []const Site) !void {
         try cwd.createDirPath(place.io, dir);
     }
 
-    var file = try cwd.createFile(place.io, path, .{
+    // Whole or not at all: Desktop reads it every few seconds.
+    var file = try cwd.createFileAtomic(place.io, path, .{
         .permissions = .fromMode(0o600),
+        .replace = true,
     });
-    defer file.close(place.io);
+    defer file.deinit(place.io);
 
-    try file.writeStreamingAll(place.io, text);
+    try file.file.writeStreamingAll(place.io, text);
+    try file.replace(place.io);
 }
 
 test "addresses: a scheme, no trailing slash, http only for this machine" {

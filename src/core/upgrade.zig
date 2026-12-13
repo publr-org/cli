@@ -50,6 +50,9 @@ pub const Options = struct {
     accept_left_out: bool = false,
     /// The person saw what the check found and moves all the same.
     anyway: bool = false,
+    /// Nobody is asked (`publr config auto-update`): a release that cannot check a copy of the
+    /// site is refused (`Error.NotChecked`), not tried.
+    checked_only: bool = false,
     /// Where what the check found goes, when it stops the upgrade (`Error.WouldBreak`).
     report: ?*site_check.Report = null,
 };
@@ -65,6 +68,8 @@ pub const Error = error{
     NeedsConsent,
     /// The release's check of a copy found what works today and would stop.
     WouldBreak,
+    /// The release is from before releases had the check, and only a checked one will do.
+    NotChecked,
 };
 
 /// What updating `site` would do; changes nothing.
@@ -168,6 +173,10 @@ fn checked(config: *const Config, site: Site, chosen: Plan, options: Options) !v
     const report = try site_check.run(config, site, chosen.to, .{
         .prepare = true,
     }) orelse {
+        if (options.checked_only) {
+            return Error.NotChecked;
+        }
+
         std.debug.print("publr: Publr {s} cannot check a copy of the site (0.11 and later do): only " ++
             "its database is tried\n", .{chosen.to});
         return;

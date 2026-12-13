@@ -188,36 +188,16 @@ fn kept(tools: []const credentials.Site, address: []const u8) bool {
 
 /// The Cloud dashboard this computer uses: `$PUBLR_CLOUD`, else Publr Cloud's.
 pub fn dashboard_of(init: std.process.Init) []const u8 {
-    const given = init.environ_map.get(cloud_login.dashboard_variable) orelse "";
-
-    return if (given.len > 0)
-        std.mem.trimEnd(u8, given, "/")
-    else
-        cloud_login.dashboard_default;
+    return cloud_login.dashboard_of(init.environ_map);
 }
 
 /// A Cloud project's admin is under the dashboard's own domain (`cloud.publr.app` serves
 /// `shop--admin.publr.app`); every other address is a self-hosted site.
 pub fn kind_of(dashboard: []const u8, address: []const u8) Kind {
-    const dashboard_host = host_of(dashboard);
-    const domain_at = std.mem.indexOfScalar(u8, dashboard_host, '.') orelse return .self_hosted;
-    const domain = dashboard_host[domain_at..];
-    const host = host_of(address);
-
-    if (domain.len > 1 and std.mem.endsWith(u8, host, domain) and host.len > domain.len) {
-        return .cloud;
-    }
-
-    return .self_hosted;
+    return if (core.elsewhere.on_cloud(dashboard, address)) .cloud else .self_hosted;
 }
 
-fn host_of(address: []const u8) []const u8 {
-    const scheme_end = if (std.mem.indexOf(u8, address, "://")) |at| at + 3 else 0;
-    const rest = address[scheme_end..];
-    const host_end = std.mem.indexOfAny(u8, rest, ":/") orelse rest.len;
-
-    return rest[0..host_end];
-}
+const host_of = core.elsewhere.host_of;
 
 const Project = struct {
     name: []const u8,

@@ -24,8 +24,8 @@ templates read at runtime, never compiled). It is never a modified core.
    - A folder with `.publr/site` builds the Publr that file names, running elsewhere (a
      server, Publr Cloud): every command from the folder goes to that site, no address or
      flag needed.
-   - Neither: `publr ls` lists the sites on this computer; ask which one, or make one with
-     `publr new <name> --for "<what the person asked, in their words>"`: it picks the preset,
+   - Neither: `publr ls` lists the person's sites, here, on Cloud and self-hosted; ask which one, or
+     make one with `publr new <name> --for "<what the person asked, in their words>"`: it picks the preset,
      answers the marketplace plugins that fit and starts the plan in `.publr/plan.md`.
      `--like <site>` starts it with another site's apps, design system and plugins, no
      content.

@@ -2,8 +2,10 @@
 //! Desktop signs in (`cloud/docs/projects.md`, "Apps signed in to an account"): OAuth with
 //! PKCE in the browser, back through a one-off listener on 127.0.0.1. The token is kept
 //! with the CLI's others, under the dashboard's address; `cloud deploy` takes it from there.
+//! Desktop keeps its sign-in in the same place: signing in or out in either does it for both.
 const std = @import("std");
 const api = @import("publr_api");
+const Config = @import("config.zig").Config;
 const credentials = @import("credentials.zig");
 const login = @import("login.zig");
 const remote = @import("remote.zig");
@@ -26,6 +28,25 @@ const back_page =
     \\<p style="font-size:18px;font-weight:600;margin:0 0 8px">{s}</p>
     \\<p style="margin:0;color:#777">{s}</p></div>
 ;
+
+/// The dashboard this computer uses: `$PUBLR_CLOUD`, else Publr Cloud's.
+pub fn dashboard_of(environ: *const std.process.Environ.Map) []const u8 {
+    const given = std.mem.trimEnd(u8, environ.get(dashboard_variable) orelse "", "/");
+
+    return if (given.len > 0) given else dashboard_default;
+}
+
+/// The email of the Cloud account this computer is signed in to, from the terminal or from
+/// Publr Desktop (one sign-in, kept once); empty when it is not signed in.
+pub fn account(config: *const Config) ![]const u8 {
+    const kept = try credentials.find_at(.{
+        .io = config.io,
+        .arena = config.arena,
+        .environ = config.environ,
+    }, .person, dashboard_of(config.environ)) orelse return "";
+
+    return kept.email;
+}
 
 /// The account's token for `dashboard`: `PUBLR_CLOUD_TOKEN`, else the one `cloud login` kept.
 pub fn token_for(init: std.process.Init, dashboard: []const u8, variable: []const u8) !?[]const u8 {

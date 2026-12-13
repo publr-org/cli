@@ -4,6 +4,7 @@
 //! admin-only project gets an empty one.
 
 const std = @import("std");
+const cloud_login = @import("cloud_login.zig");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const server = @import("server.zig");
@@ -20,7 +21,7 @@ pub const Options = struct {
     /// The release to pin; the newest when empty.
     publr: []const u8 = "",
     /// The site's first admin, ahead of the config's (`config admin`); empty leaves it to the
-    /// config, else to the setup page.
+    /// config, else the Cloud account signed in here, else the setup page.
     admin: []const u8 = "",
     /// That admin's name; empty names them by their email.
     admin_name: []const u8 = "",
@@ -306,7 +307,17 @@ pub fn time_zone_of(config: *const Config, publr: []const u8, folder: []const u8
     return zone.name;
 }
 
-/// The site's first admin, chosen for it or by the config, made before it first starts, with a
+/// Who a new site's first admin is: the one given for it, else the default account email
+/// (`config admin`), else the Cloud account this computer is signed in to; empty when none.
+pub fn admin_email(config: *const Config, options: Options) ![]const u8 {
+    if (options.admin.len > 0) {
+        return options.admin;
+    }
+
+    return if (config.admin.len > 0) config.admin else cloud_login.account(config);
+}
+
+/// The site's first admin (`admin_email`), made before it first starts, with a
 /// password of its own nobody types (the command signs them in); none leaves it to the setup page.
 fn make_admin(
     config: *const Config,
@@ -318,7 +329,7 @@ fn make_admin(
     std.debug.assert(publr.len > 0);
     std.debug.assert(site.folder.len > 0);
 
-    const email = if (options.admin.len > 0) options.admin else config.admin;
+    const email = try admin_email(config, options);
 
     if (email.len == 0) {
         return;
