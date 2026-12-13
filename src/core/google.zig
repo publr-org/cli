@@ -76,7 +76,7 @@ pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8
 
     login.open_browser(init, page);
 
-    const code = try cloud_login.code_from(init.io, arena, &listener, state, "Google");
+    const code = try cloud_login.code_from(init.io, arena, &listener, state, "Signed in to Google");
     const form = try std.fmt.allocPrint(arena, "grant_type=authorization_code&code={s}" ++
         "&code_verifier={s}&client_id={s}&client_secret={s}&redirect_uri={f}", .{
         code,

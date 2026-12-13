@@ -207,6 +207,12 @@ pub fn start_with(config: *const Config, site: *Site, publr: []const u8, more: [
     @import("sign_on.zig").trust(config, site.*, publr) catch |err| {
         std.log.warn("{s}: its sign-on helper: {t}", .{ site.name, err });
     };
+
+    // With an AI tool connected on this computer, a site made or added since gets the tools'
+    // device as it starts: connecting was the one approval for every site here.
+    _ = @import("tool_device.zig").ensure(config, site.*, publr) catch |err| {
+        std.log.warn("{s}: the AI tools' device: {t}", .{ site.name, err });
+    };
 }
 
 var said_no_router = false;

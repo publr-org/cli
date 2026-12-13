@@ -5,7 +5,8 @@
 //! command that needs it, and answers only this computer. `GET /about` says it is one, for
 //! which config and from which binary, so a helper of another config or a rebuilt binary's
 //! old one is never taken for this one. With `publr config auto-update on` it also updates sites
-//! that fall behind Publr Cloud's release (`auto_update.zig`).
+//! that fall behind Publr Cloud's release (`auto_update.zig`). `GET /desktop` tells a site's Build page whether
+//! Publr Desktop is on this computer.
 
 const std = @import("std");
 const auto_update = @import("auto_update.zig");
@@ -222,6 +223,18 @@ fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.S
         return std.mem.eql(u8, target, "/quit");
     }
 
+    if (get and std.mem.eql(u8, target, "/desktop")) {
+        // Any of this computer's sites' admin pages asks, each on its own origin.
+        const body = if (desktop_here(init)) "{\"desktop\":true}" else "{\"desktop\":false}";
+
+        try out.print("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" ++
+            "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n" ++
+            "Content-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body });
+        try out.flush();
+
+        return false;
+    }
+
     const location = if (get) try where(init, arena, target) else null;
 
     if (location) |found| {
@@ -235,6 +248,33 @@ fn answer(init: std.process.Init, arena: std.mem.Allocator, stream: std.Io.net.S
     }
 
     try out.flush();
+
+    return false;
+}
+
+/// Where Publr Desktop is when it is on this computer: in Applications, the computer's or
+/// the person's own.
+const desktop_apps = [_][]const u8{ "/Applications", "Applications" };
+const desktop_bundle = "Publr Desktop.app";
+
+/// `GET /desktop`: whether Publr Desktop is on this computer, so a site's Build page offers to
+/// open agents through it rather than a prompt to paste.
+fn desktop_here(init: std.process.Init) bool {
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const home = init.environ_map.get("HOME") orelse "";
+
+    for (desktop_apps) |apps| {
+        const path = if (std.fs.path.isAbsolute(apps))
+            std.fmt.bufPrint(&buffer, "{s}/{s}", .{ apps, desktop_bundle }) catch continue
+        else if (home.len > 0)
+            std.fmt.bufPrint(&buffer, "{s}/{s}/{s}", .{ home, apps, desktop_bundle }) catch continue
+        else
+            continue;
+
+        std.Io.Dir.cwd().access(init.io, path, .{}) catch continue;
+
+        return true;
+    }
 
     return false;
 }

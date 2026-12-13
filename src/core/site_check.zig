@@ -34,6 +34,23 @@ pub const Moved = struct {
     asks: []const []const u8 = &.{},
 };
 
+pub const Leaving = struct {
+    where: []const u8,
+    line: u32 = 0,
+    uses: []const u8 = "",
+    removed_on: []const u8 = "",
+    instead: []const u8 = "",
+};
+
+pub const Pages = struct {
+    same: u32 = 0,
+    changed: u32 = 0,
+    broken: u32 = 0,
+    left: u32 = 0,
+    /// The page with both pictures of each.
+    report: []const u8 = "",
+};
+
 pub const Report = struct {
     publr: []const u8,
     ok: bool,
@@ -43,6 +60,10 @@ pub const Report = struct {
     plugins: []const Moved = &.{},
     plugins_checked: u32 = 0,
     pages_checked: u32 = 0,
+    /// What the site uses that a later release will not have.
+    leaving: []const Leaving = &.{},
+    /// Its pages on both releases, when they were looked at.
+    pages: ?Pages = null,
     prompt: []const u8 = "",
 
     /// Whether the site still opens with every problem found: its owner may move all the same.
@@ -60,6 +81,8 @@ pub const Report = struct {
 pub const Options = struct {
     /// Keep the plugin versions the release needs beside the site, for its first start there.
     prepare: bool = false,
+    /// Every page on both releases side by side, opened in the person's browser.
+    report: bool = false,
 };
 
 /// `site` checked with release `to`, its own plugins built again when they need it; null when
@@ -114,6 +137,10 @@ fn ask(
 
     if (options.prepare) {
         try argv.append(config.arena, "--prepare");
+    }
+
+    if (options.report) {
+        try argv.append(config.arena, "--report");
     }
 
     const ended = try std.process.run(config.arena, config.io, .{
@@ -262,6 +289,76 @@ pub fn write(out: *std.Io.Writer, report: Report) !void {
     if (report.more > 0) {
         try out.print("  and {d} more\n", .{report.more});
     }
+}
+
+/// How the site's pages look on the release it would move to, when they were looked at.
+pub fn write_pages(out: *std.Io.Writer, report: Report) !void {
+    const pages = report.pages orelse return;
+
+    try out.print("  its pages: {d} the same, {d} changed, {d} broken", .{
+        pages.same,
+        pages.changed,
+        pages.broken,
+    });
+
+    if (pages.left > 0) {
+        try out.print(", {d} not looked at", .{pages.left});
+    }
+
+    try out.writeByte('\n');
+
+    if (pages.report.len > 0) {
+        try out.print("  both pictures of each: {s}\n", .{pages.report});
+    }
+}
+
+/// What works on it and a later release will not have, with what to write instead.
+pub fn write_leaving(out: *std.Io.Writer, report: Report) !void {
+    for (report.leaving) |one| {
+        try out.print("  on its way out: {s}", .{one.where});
+
+        if (one.line > 0) {
+            try out.print(":{d}", .{one.line});
+        }
+
+        try out.print(" uses {s}, removed on {s}", .{ one.uses, one.removed_on });
+
+        if (one.instead.len > 0) {
+            try out.print("; write {s} instead", .{one.instead});
+        }
+
+        try out.writeByte('\n');
+    }
+}
+
+test "pages looked at and what is on its way out are said" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    const report: Report = .{
+        .publr = "0.11.0",
+        .ok = true,
+        .pages = .{
+            .same = 9,
+            .changed = 2,
+        },
+        .leaving = &.{.{
+            .where = "apps/shop/content/index.publr",
+            .line = 4,
+            .uses = "Publr.build.get",
+            .removed_on = "2028-01-01",
+            .instead = "Publr.build.getEntry",
+        }},
+    };
+
+    try write_pages(&out.writer, report);
+    try write_leaving(&out.writer, report);
+    try std.testing.expectEqualStrings(
+        "  its pages: 9 the same, 2 changed, 0 broken\n" ++
+            "  on its way out: apps/shop/content/index.publr:4 uses Publr.build.get, " ++
+            "removed on 2028-01-01; write Publr.build.getEntry instead\n",
+        out.written(),
+    );
 }
 
 fn alike(problems: []const Problem, problem: Problem) u32 {

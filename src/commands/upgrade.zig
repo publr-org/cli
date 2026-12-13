@@ -16,6 +16,8 @@ const site_check = core.site_check;
 
 pub const Flags = struct {
     check: bool = false,
+    /// With `check`: every page on both releases, in the person's browser.
+    report: bool = false,
     prompt: bool = false,
     anyway: bool = false,
     yes: bool = false,
@@ -78,7 +80,7 @@ fn one(config: *const Config, out: *std.Io.Writer, site: *Site, flags: Flags) !b
     for (chosen.left_out) |line| try out.print("  kept aside, in the backup: {s}\n", .{line});
 
     if (flags.check) {
-        return check(config, out, site.*, chosen);
+        return check(config, out, site.*, chosen, flags.report);
     }
 
     const agreed = flags.yes or chosen.left_out.len == 0 or try ask(config, out);
@@ -104,12 +106,20 @@ fn one(config: *const Config, out: *std.Io.Writer, site: *Site, flags: Flags) !b
     return true;
 }
 
-fn check(config: *const Config, out: *std.Io.Writer, site: Site, chosen: upgrade.Plan) !bool {
+fn check(
+    config: *const Config,
+    out: *std.Io.Writer,
+    site: Site,
+    chosen: upgrade.Plan,
+    with_pages: bool,
+) !bool {
     if (chosen.repair) {
         return true;
     }
 
-    const report = try site_check.run(config, site, chosen.to, .{}) orelse {
+    const report = try site_check.run(config, site, chosen.to, .{
+        .report = with_pages,
+    }) orelse {
         try out.print("  Publr {s} cannot check a copy of the site (0.11 and later do); it " ++
             "opens its database\n", .{chosen.to});
         return true;
@@ -117,6 +127,7 @@ fn check(config: *const Config, out: *std.Io.Writer, site: Site, chosen: upgrade
 
     if (!report.ok) {
         try stopped(out, site, report);
+        try site_check.write_pages(out, report);
         return false;
     }
 
@@ -136,6 +147,8 @@ fn check(config: *const Config, out: *std.Io.Writer, site: Site, chosen: upgrade
         report.plugins_checked,
         report.pages_checked,
     });
+    try site_check.write_pages(out, report);
+    try site_check.write_leaving(out, report);
 
     return true;
 }

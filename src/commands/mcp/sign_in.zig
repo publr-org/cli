@@ -36,12 +36,15 @@ pub const SignIn = struct {
     pending: ?Pending = null,
     /// "Cursor on <computer>": what the person sees on Settings › Devices.
     name: []const u8 = "",
+    /// Which tool this is (`claude`, `cursor`): each tool its own device on each site; ""
+    /// for one not known by name.
+    tool: []const u8 = "",
 
     /// The token for `address`, asking its person in the browser when there is none.
     pub fn token(sign_in: *SignIn, init: std.process.Init, address: []const u8) !Outcome {
         std.debug.assert(address.len > 0);
 
-        if (try credentials.find_of(init, .tools, address)) |site| {
+        if (try credentials.find_tool_of(init, address, sign_in.tool)) |site| {
             return .{
                 .token = site.token,
             };
@@ -72,7 +75,7 @@ pub const SignIn = struct {
         }
 
         return .{
-            .token = try claim(init, pending, sign_in.name),
+            .token = try claim(init, pending, sign_in.name, sign_in.tool),
         };
     }
 
@@ -136,7 +139,7 @@ fn wait(init: std.process.Init, pending: Pending) ![]const u8 {
     return "pending";
 }
 
-fn claim(init: std.process.Init, pending: Pending, name: []const u8) ![]const u8 {
+fn claim(init: std.process.Init, pending: Pending, name: []const u8, tool: []const u8) ![]const u8 {
     std.debug.assert(name.len > 0);
 
     const body = try std.json.Stringify.valueAlloc(init.arena.allocator(), .{
@@ -157,19 +160,18 @@ fn claim(init: std.process.Init, pending: Pending, name: []const u8) ![]const u8
         .token = site.token,
         .email = who.email,
         .scope = site.scope,
+        .tool = tool,
     });
 
     return claimed.token;
 }
 
 /// "<tool> on <computer>", the tool as it names itself when it connects.
-pub fn device_name(arena: std.mem.Allocator, client: []const u8) ![]const u8 {
+pub fn device_name(io: std.Io, arena: std.mem.Allocator, client: []const u8) ![]const u8 {
     std.debug.assert(name_len_max > 0);
 
-    var buffer: [std.posix.HOST_NAME_MAX]u8 = undefined;
-    const host = std.posix.gethostname(&buffer) catch "this computer";
     const tool = tool_name(client);
-    const computer = host[0..@min(host.len, 48)];
+    const computer = core.computer.name(io, arena);
     const name = try std.fmt.allocPrint(arena, "{s} on {s}", .{ tool, computer });
 
     return name[0..@min(name.len, name_len_max)];
@@ -209,5 +211,5 @@ test "a device is named after the tool that asked for it" {
     try std.testing.expectEqualStrings("Codex", tool_name("codex-mcp-client"));
     try std.testing.expectEqualStrings("zed", tool_name("zed"));
     try std.testing.expectEqualStrings("An agent", tool_name(""));
-    try std.testing.expect(std.mem.startsWith(u8, try device_name(arena, "cursor"), "Cursor on "));
+    try std.testing.expect(std.mem.startsWith(u8, try device_name(std.testing.io, arena, "cursor"), "Cursor on "));
 }
