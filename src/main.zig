@@ -71,7 +71,8 @@ const usage =
     \\  publr [--env <branch>] done [<name>] "<what was built>"
     \\                             the finish block a session ends with: the site, its admin,
     \\                             the branch's review link or Put it live, and what
-    \\                             was built, in one or two lines
+    \\                             was built, in one or two lines; then opens the site in
+    \\                             Publr Desktop, or your browser without it
     \\  publr rm <name> [--yes]    stop it and move it to its folder's .trash
     \\  publr rename <name> <new>  its folder renamed (a running site restarts); one on
     \\                             Cloud is renamed on Cloud instead
@@ -322,7 +323,7 @@ fn run(init: std.process.Init) !u8 {
         .setup => return setup_command.run(init, out, rest),
         .skill => return skill_command.run(init, out, rest),
         .screenshot => return screenshot(init, &config, out, rest, globals.env),
-        .done => return done(&config, out, rest, globals.env),
+        .done => return done(init, &config, out, rest, globals.env, self_path),
         .pack => return pack_command.pack(&config, out, rest),
         .unpack => return pack_command.unpack(&config, out, rest),
         .clone => return clone_command.run(init, &config, out, rest, self_path),
@@ -1483,9 +1484,17 @@ fn screenshot(
     });
 }
 
-/// `publr done [<name>] "<what was built>"`: the site here, or the one named.
-fn done(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, env: ?[]const u8) !u8 {
-    const site = switch (rest.len) {
+/// `publr done [<name>] "<what was built>"`: the site here, or the one named; then its tab in
+/// Desktop, or without Desktop the branch's review or the admin in the browser, signed in.
+fn done(
+    init: std.process.Init,
+    config: *const Config,
+    out: *std.Io.Writer,
+    rest: []const []const u8,
+    env: ?[]const u8,
+    self_path: []const u8,
+) !u8 {
+    var site = switch (rest.len) {
         1 => try one(config, null),
         2 => try one(config, rest[0]),
         else => {
@@ -1498,7 +1507,25 @@ fn done(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, en
         _ = try branch_log_path(config.arena, site, branch);
     }
 
-    return done_command.run(config, out, site, env, rest[rest.len - 1]);
+    const finish = switch (try done_command.run(config, out, &site, env, rest[rest.len - 1])) {
+        .refused => |code| return code,
+        .printed => |printed| printed,
+    };
+    const shown = try show_in_desktop(init, config, out, site.folder, false);
+
+    if (shown == .opened) {
+        try out.print("\nopened {s} in Publr Desktop\n", .{site.name});
+        return 0;
+    }
+
+    try core.helper.ensure(config, self_path);
+
+    const back = if (finish.branch) |branch| path_of_address(branch.review) orelse "/admin" else "/admin";
+    const publr = try versions.binary_for(config, site);
+
+    try out.print("\n", .{});
+    _ = try show_link(init, out, shown, try core.sign_on.entry(config, &site, publr, back));
+    return 0;
 }
 
 /// `data/branches/<branch>/data/serve.log` in the site's folder; a name that is no branch's

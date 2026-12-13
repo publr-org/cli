@@ -42,6 +42,12 @@ pub const Finish = struct {
     built: []const []const u8,
 };
 
+/// How `run` ended: refused, with the exit code, or printed, with what the block says.
+pub const Outcome = union(enum) {
+    refused: u8,
+    printed: Finish,
+};
+
 /// The block, from what was found.
 pub fn render(out: *std.Io.Writer, finish: Finish) !void {
     std.debug.assert(finish.built.len > 0);
@@ -94,38 +100,42 @@ pub fn built_lines(arena: std.mem.Allocator, text: []const u8) !?[]const []const
     return if (lines.items.len == 0) null else lines.items;
 }
 
+/// Starts `site` when it is stopped and prints its block.
 pub fn run(
     config: *const Config,
     out: *std.Io.Writer,
-    site_given: Site,
+    site: *Site,
     env: ?[]const u8,
     text: []const u8,
-) !u8 {
-    var site = site_given;
+) !Outcome {
     const built = try built_lines(config.arena, text) orelse {
         std.debug.print("{s}publr done: say what was built in one or two lines of up to {d} " ++
             "characters each\n", .{ usage, built_line_len_max });
-        return 2;
+        return .{
+            .refused = 2,
+        };
     };
-    const publr = try core.versions.binary_for(config, site);
+    const publr = try core.versions.binary_for(config, site.*);
 
-    try server.start(config, &site, publr);
+    try server.start(config, site, publr);
 
     var finish: Finish = .{
         .name = site.name,
-        .site = try server.site_url(config.arena, site),
-        .admin = try server.admin_url(config.arena, site),
+        .site = try server.site_url(config.arena, site.*),
+        .admin = try server.admin_url(config.arena, site.*),
         .built = built,
     };
 
     if (env) |wanted| {
-        const copy = try branch_of(config, publr, site, wanted) orelse {
+        const copy = try branch_of(config, publr, site.*, wanted) orelse {
             std.debug.print("publr done: {s} has no branch {s}; `publr branch list` " ++
                 "lists them\n", .{ site.name, wanted });
-            return 1;
+            return .{
+                .refused = 1,
+            };
         };
         // Only a path where no server has said its address: on the site's admin.
-        const origin = try server.admin_origin(config.arena, site);
+        const origin = try server.admin_origin(config.arena, site.*);
         const review = if (copy.review.len > 0 and copy.review[0] == '/')
             try std.fmt.allocPrint(config.arena, "{s}{s}", .{ origin, copy.review })
         else
@@ -143,7 +153,9 @@ pub fn run(
     }
 
     try render(out, finish);
-    return 0;
+    return .{
+        .printed = finish,
+    };
 }
 
 fn branch_of(config: *const Config, publr: []const u8, site: Site, wanted: []const u8) !?Copy {
