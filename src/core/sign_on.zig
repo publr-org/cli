@@ -9,6 +9,9 @@ const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const server = @import("server.zig");
 const versions = @import("versions.zig");
+const computer = @import("computer.zig");
+const project = @import("project.zig");
+const agent = @import("agent.zig");
 
 const Ed25519 = std.crypto.sign.Ed25519;
 const base64 = std.base64.url_safe_no_pad;
@@ -47,7 +50,6 @@ pub fn trust(config: *const Config, site: Site, publr: []const u8) !void {
     std.debug.assert(publr.len > 0);
     std.debug.assert(site.folder.len > 0);
 
-    const project = @import("project.zig");
     const text = try project.run(config, publr, site.folder, &.{ "--as-admin", "sign_on", "status" });
     const Status = struct {
         issuer: []const u8 = "",
@@ -71,7 +73,6 @@ pub fn trust(config: *const Config, site: Site, publr: []const u8) !void {
 pub fn configure(config: *const Config, site: Site, publr: []const u8) !void {
     std.debug.assert(publr.len > 0);
 
-    const project = @import("project.zig");
     const key = try public_key_hex(config);
 
     _ = try project.run(config, publr, site.folder, &.{
@@ -137,7 +138,13 @@ pub fn entry(config: *const Config, site: *Site, publr: []const u8, back: []cons
     std.debug.assert(back.len > 0 and back[0] == '/');
     std.debug.assert(publr.len > 0);
 
-    const admin = try first_admin(config, site.*, publr);
+    const admin = try claim(config, site.*, publr, try first_admin(config, site.*, publr));
+
+    // The person's account, made by `publr admin`, is active now (they set its password):
+    // the computer's goes, as `claim` does at a sign-in.
+    if (admin.len > 0 and !std.ascii.eqlIgnoreCase(admin, computer.email(config.io, config.arena, config.environ))) {
+        drop_computer(config, site.*, publr);
+    }
 
     if (!std.mem.eql(u8, admin, site.local.email)) {
         site.local.email = admin;
@@ -213,6 +220,64 @@ pub fn first_admin(config: *const Config, site: Site, publr: []const u8) ![]cons
     }
 
     return earliest;
+}
+
+/// The admin a site signs in as, after the person's own account took over from this
+/// computer's: a site made before they signed in to Cloud (in Desktop or `publr cloud login`)
+/// or set `config admin` has this computer's account as its admin (`computer.email`); the
+/// first sign-in after makes their account its admin, with a password nobody types, and
+/// removes the computer's. Any other admin is answered as it is.
+pub fn claim(config: *const Config, site: Site, publr: []const u8, admin: []const u8) ![]const u8 {
+    std.debug.assert(publr.len > 0);
+
+    if (!std.mem.eql(u8, admin, computer.email(config.io, config.arena, config.environ))) {
+        return admin;
+    }
+
+    const person = try project.admin_email(config, .{});
+
+    if (person.len == 0 or std.ascii.eqlIgnoreCase(person, admin)) {
+        return admin;
+    }
+
+    const name = if (config.admin_name.len > 0)
+        config.admin_name
+    else
+        person[0 .. std.mem.indexOfScalar(u8, person, '@') orelse person.len];
+    const made = try std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "--as-admin", "user", "create", "--email", person, "--display_name", name, "--roles", "admin" },
+        .cwd = .{
+            .path = site.folder,
+        },
+    });
+
+    if (!versions.succeeded(made.term)) {
+        std.debug.print("publr: {s} could not take {s} as its admin:\n{s}", .{ site.name, person, made.stderr });
+        return admin;
+    }
+
+    drop_computer(config, site, publr);
+
+    return person;
+}
+
+/// Removes this computer's account (`computer.email`) from the site, once the person's own
+/// account is its active admin; a site that refuses, or has none, keeps what it has. The
+/// agent's device goes with the account, so it is forgotten: the agent's next command makes
+/// a new one with the person's account.
+pub fn drop_computer(config: *const Config, site: Site, publr: []const u8) void {
+    std.debug.assert(publr.len > 0);
+
+    const result = std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "--as-admin", "user", "delete", "--user", computer.email(config.io, config.arena, config.environ) },
+        .cwd = .{
+            .path = site.folder,
+        },
+    }) catch return;
+
+    if (versions.succeeded(result.term)) {
+        agent.forget_device(config.io, site.folder);
+    }
 }
 
 fn holds_admin(roles: []const []const u8) bool {

@@ -63,6 +63,10 @@ const usage =
     \\                             --print: the signed-in link instead (good for a minute, once)
     \\                             a whole address on the site opens at its path (a review)
     \\                             a Cloud project's name or a self-hosted site's address: its admin
+    \\  publr admin <email> [<name>] [--name <their name>]
+    \\                             that email the site's admin, with the link where they set
+    \\                             their password (an hour, once): for a person with no
+    \\                             Cloud sign-in and no `config admin`
     \\  publr logs [<name>]        the end of the site's server log (--env <branch>: that
     \\                             branch's, which says why its preview fails)
     \\  publr screenshot [<name>] [<path>]
@@ -99,7 +103,8 @@ const usage =
     \\                               back to their pinned releases
     \\    config admin <email> [--name <name>]
     \\                               the default account email: every new site's first admin
-    \\                               (not set: the Cloud account, else the setup page); --unset
+    \\                               (not set: the Cloud account, else this computer's, which
+    \\                               a site gives up for yours at its next sign-in); --unset
     \\    config language <code>|--unset
     \\                               every new site's language (pl), its admin speaking it
     \\                               from the start, its language pack installed
@@ -158,7 +163,8 @@ pub fn main(init: std.process.Init) u8 {
         switch (err) {
             error.Usage => std.debug.print("{s}", .{usage}),
             error.NoSuchSite => std.debug.print("publr: no such site; `publr ls` lists them\n", .{}),
-            error.NotASite, error.BadConfig, error.ConfigNewer => {},
+            error.NotASite, error.BadConfig, error.ConfigNewer, error.Refused => {},
+            error.PermissionDenied, error.AccessDenied => refused_somewhere(init),
             else => std.debug.print("publr: {t}\n", .{err}),
         }
 
@@ -166,8 +172,22 @@ pub fn main(init: std.process.Init) u8 {
     };
 }
 
+/// A refusal the command did not catch where it happened: the folders it writes, named, and
+/// the way out of a sandbox.
+fn refused_somewhere(init: std.process.Init) void {
+    const arena = init.arena.allocator();
+    const root = core.config.root_of(arena, init.environ_map) catch "its config folder";
+    const cache = core.config.cache_of(arena, init.environ_map) catch "its cache folder";
+
+    std.debug.print("publr: this computer refused access to a file or folder it needs: its " ++
+        "config ({s}), its cache ({s}) or the site's folder\n" ++
+        "  In a sandbox, run publr outside it, or point its folders at ones it may write:\n" ++
+        "  PUBLR_CONFIG=$PWD/.publr/config PUBLR_CACHE_DIR=$PWD/.publr/cache publr ...\n", .{ root, cache });
+}
+
 pub const Command = enum {
     new,
+    admin,
     done,
     presets,
     init,
@@ -214,6 +234,14 @@ fn run(init: std.process.Init) !u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--version")) {
         try print_version(init, arena);
         return 0;
+    }
+
+    // Desktop's command run by its full path in an account where Desktop never started: on
+    // the PATH from now on, said once.
+    const running = std.process.executablePathAlloc(init.io, arena) catch "";
+
+    if (core.desktop.put_on_path(init.io, arena, init.environ_map, running)) |said| {
+        std.debug.print("{s}\n", .{said});
     }
 
     var config = try Config.load(init.io, arena, init.environ_map);
@@ -284,12 +312,26 @@ fn run(init: std.process.Init) !u8 {
     const out = &stdout.interface;
     defer out.flush() catch {};
 
+    // `publr new --help`: that command's lines of the usage, and nothing done.
+    if (rest.len > 0 and (std.mem.eql(u8, rest[rest.len - 1], "--help") or
+        std.mem.eql(u8, rest[rest.len - 1], "-h")))
+    {
+        try out.writeAll(try help_of(arena, usage, words[0]) orelse usage);
+        return 0;
+    }
+
     const self_path = try std.process.executablePathAlloc(init.io, arena);
 
     config.command = self_path;
 
+    // A person's first steps at a terminal offer Publr to the AI tools here, once.
+    if (setup_command.offers_on(words[0])) {
+        setup_command.offer(init, &config, out);
+    }
+
     switch (chosen) {
         .new => try new(init, &config, out, rest, self_path),
+        .admin => try admin_of(&config, out, rest),
         .presets => try list_presets(&config, out, rest),
         .init => try init_folder(&config, out, rest, self_path),
         .ls => try list(&config, out, rest),
@@ -637,6 +679,7 @@ fn hand_on(
 
         try this_computer(init, config, &stdout.interface);
         try stdout.interface.flush();
+        tell_if_older(config, try std.process.executablePathAlloc(init.io, config.arena), publr);
     }
 
     const err = std.process.replace(init.io, .{
@@ -649,6 +692,50 @@ fn hand_on(
 
 /// `publr 0.3.5 (Publr Desktop)`: the version and where this copy came from (Publr Desktop,
 /// Homebrew or install.sh; nothing for one built from source).
+/// The lines of `text` (the usage) about command `name`: each `  publr <name>` line with the
+/// indented lines under it. Null when it has none.
+fn help_of(arena: std.mem.Allocator, text: []const u8, name: []const u8) !?[]const u8 {
+    std.debug.assert(name.len > 0);
+
+    var found: std.ArrayList(u8) = .empty;
+    var taking = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "  publr ")) {
+            const after = line["  publr ".len..];
+
+            taking = std.mem.startsWith(u8, after, name) and
+                (after.len == name.len or after[name.len] == ' ');
+        } else if (!std.mem.startsWith(u8, line, "    ")) {
+            taking = false;
+        }
+
+        if (taking) {
+            try found.appendSlice(arena, line);
+            try found.append(arena, '\n');
+        }
+    }
+
+    return if (found.items.len > 0) found.items else null;
+}
+
+test "a command's help is its lines of the usage" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const new_help = (try help_of(arena.allocator(), usage, "new")).?;
+
+    try std.testing.expect(std.mem.startsWith(u8, new_help, "  publr new <name>"));
+    try std.testing.expect(std.mem.indexOf(u8, new_help, "--for") != null);
+    try std.testing.expect(std.mem.indexOf(u8, new_help, "publr init") == null);
+
+    const cloud_help = (try help_of(arena.allocator(), usage, "cloud")).?;
+
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, cloud_help, "  publr cloud"));
+    try std.testing.expect(try help_of(arena.allocator(), usage, "ne") == null);
+}
+
 fn print_version(init: std.process.Init, arena: std.mem.Allocator) !void {
     var buffer: [256]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
@@ -662,6 +749,19 @@ fn print_version(init: std.process.Init, arena: std.mem.Allocator) !void {
     }
 
     try out.flush();
+}
+
+/// One line on stderr when this command is older than the one the site's Publr's guide
+/// expects (`publr --version --json`), with how to update it. Nothing when that Publr does
+/// not say; never fails the command.
+fn tell_if_older(config: *const Config, self_path: []const u8, publr: []const u8) void {
+    const expected = core.command.expected_by(config.io, config.arena, publr) orelse return;
+    const from = core.desktop.origin(config.io, config.arena, config.environ, self_path);
+    const note = core.command.older_note(config.arena, version, expected, from) catch return;
+
+    if (note) |line| {
+        std.debug.print("{s}\n", .{line});
+    }
 }
 
 /// Which `publr` runs and whether Publr Desktop is installed, ahead of `publr agents`'
@@ -932,6 +1032,7 @@ fn new(
     const publr = try versions.binary_for(config, site);
 
     _ = try print_admin(config, out, site, publr);
+    tell_if_older(config, self_path, publr);
 
     const zone = core.project.time_zone_of(config, publr, site.folder);
 
@@ -945,12 +1046,15 @@ fn new(
     }
 
     try invite(config, out);
-    try out.print("\nNext: cd {s} && publr agents\n", .{site.folder});
-    try out.flush();
 
     if (shown != .opened) {
+        try out.flush();
         _ = try show_link(init, out, shown, try core.sign_on.entry(config, &site, publr, "/admin"));
     }
+
+    // Last, the one line to run next.
+    try out.print("\nNext: cd {s} && {s} agents start\n", .{ site.folder, typed(config, self_path) });
+    try out.flush();
 }
 
 /// What fits the person's request, answered and written as the start of the site's plan
@@ -988,15 +1092,20 @@ fn plan_for(
 
             for (plugins) |plugin| {
                 try out.print("  plugin  {s}: {s}\n", .{ plugin.name, plugin.summary });
+
+                if (plugin.scope.len > 0) {
+                    try out.print("          scope: {s}\n", .{plugin.scope});
+                }
             }
         },
         .unavailable => try out.print("  plugins this Publr cannot ask the marketplace\n", .{}),
         .failed => |why| try out.print("  plugins the marketplace could not be asked ({s})\n", .{why}),
     }
 
-    try out.print("\nPlan: {s}\nWrite what the visitor and the admin will see there, agree it " ++
-        "with the person, then build (install the plugins you keep with `publr plugin " ++
-        "install --name <name>`).\n", .{path});
+    try out.print("\nPlan: {s}\nWrite what the visitor and the admin will see there and agree it " ++
+        "with the person before you build. The starter already has `pages`; install any other " ++
+        "plugin only when the request names what " ++
+        "it does.\n", .{path});
 }
 
 /// The kinds of app a new project may start with, from the Publr it would run.
@@ -1053,9 +1162,13 @@ fn init_folder(
     try out.print("{s} is a site, listed: {s}\n", .{ site.name, site.folder });
     try print_links(config, out, site);
 
-    if (try print_admin(config, out, site, try versions.binary_for(config, site))) {
+    const publr = try versions.binary_for(config, site);
+
+    if (try print_admin(config, out, site, publr)) {
         try out.print("  publr open {s}   opens the admin, signed in\n", .{site.name});
     }
+
+    tell_if_older(config, self_path, publr);
 }
 
 fn list(config: *const Config, out: *std.Io.Writer, rest: []const []const u8) !void {
@@ -1274,10 +1387,13 @@ fn list_json(config: *const Config, out: *std.Io.Writer, sites: Sites) !void {
 fn start(config: *const Config, out: *std.Io.Writer, chosen: Site, self_path: []const u8) !void {
     var site = chosen;
 
-    try server.start(config, &site, try versions.binary_for(config, site));
+    const publr = try versions.binary_for(config, site);
+
+    try server.start(config, &site, publr);
     try core.helper.ensure(config, self_path);
     try out.print("{s} running\n", .{site.name});
     try print_links(config, out, site);
+    tell_if_older(config, self_path, publr);
 }
 
 fn stop(config: *const Config, out: *std.Io.Writer, chosen: Site) !void {
@@ -1299,7 +1415,17 @@ fn print_links(config: *const Config, out: *std.Io.Writer, site: Site) !void {
 fn print_admin(config: *const Config, out: *std.Io.Writer, site: Site, publr: []const u8) !bool {
     std.debug.assert(publr.len > 0);
 
-    const email = try core.sign_on.first_admin(config, site, publr);
+    const email = try core.sign_on.claim(config, site, publr, try core.sign_on.first_admin(config, site, publr));
+
+    if (email.len > 0 and std.mem.eql(u8, email, core.computer.email(config.io, config.arena, config.environ))) {
+        // Said for the agent: it asks its person, who has no account of their own here yet.
+        try out.print("  signs in as {s}, this computer's account: your person has no Publr " ++
+            "sign-in yet.\n  Ask them to sign in to Publr Cloud (Publr Desktop, or `publr cloud " ++
+            "login`) or for the email to use (`publr config admin <email>`): the site takes it " ++
+            "at its next sign-in. Without either, ask for their email and run `publr admin " ++
+            "<email>`: it prints the link where they set a password.\n", .{email});
+        return true;
+    }
 
     if (email.len > 0) {
         try out.print("  signs in as {s}\n", .{email});
@@ -1310,6 +1436,86 @@ fn print_admin(config: *const Config, out: *std.Io.Writer, site: Site, publr: []
         "  For the next sites: `publr cloud login`, or `publr config admin <email>`.\n", .{});
 
     return false;
+}
+
+/// `publr admin <email> [<name>] [--name <their name>]`: that email the site's admin, by the
+/// link where they set their password in their own browser (where their password manager
+/// is), for a person with no Cloud sign-in and no `config admin`. Once they set it, the site
+/// signs in as them and their account replaces this computer's at the next signed-in link
+/// (`sign_on.entry`: `open`, `done`, Desktop); until then the computer's stays, and with it
+/// the agent's device. Asked again, a fresh link.
+fn admin_of(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !void {
+    var email: []const u8 = "";
+    var site_name: ?[]const u8 = null;
+    var given_name: []const u8 = "";
+    var index: usize = 0;
+
+    while (index < rest.len) : (index += 1) {
+        const word = rest[index];
+
+        if (std.mem.eql(u8, word, "--name") and index + 1 < rest.len) {
+            index += 1;
+            given_name = rest[index];
+        } else if (email.len == 0 and std.mem.indexOfScalar(u8, word, '@') != null) {
+            email = word;
+        } else if (site_name == null and word.len > 0 and word[0] != '-') {
+            site_name = word;
+        } else {
+            return error.Usage;
+        }
+    }
+
+    if (email.len == 0) {
+        return error.Usage;
+    }
+
+    var site = try one(config, site_name);
+    const publr = try versions.binary_for(config, site);
+    const name = if (given_name.len > 0) given_name else email[0..std.mem.indexOfScalar(u8, email, '@').?];
+    const Made = struct {
+        link: ?struct {
+            path: []const u8,
+        } = null,
+    };
+    var made = try std.process.run(config.arena, config.io, .{
+        .argv = &.{ publr, "--as-admin", "user", "create", "--email", email, "--display_name", name, "--roles", "admin", "--password_link", "true" },
+        .cwd = .{
+            .path = site.folder,
+        },
+    });
+
+    // An account with that email already: a fresh link for it.
+    if (!versions.succeeded(made.term)) {
+        made = try std.process.run(config.arena, config.io, .{
+            .argv = &.{ publr, "--as-admin", "user", "password_link", "--user", email },
+            .cwd = .{
+                .path = site.folder,
+            },
+        });
+    }
+
+    if (!versions.succeeded(made.term)) {
+        std.debug.print("publr: {s} could not make {s} its admin:\n{s}", .{ site.name, email, made.stderr });
+        return error.PublrFailed;
+    }
+
+    const answer = try std.json.parseFromSliceLeaky(Made, config.arena, made.stdout, .{
+        .ignore_unknown_fields = true,
+    });
+    const link = answer.link orelse return error.PublrFailed;
+
+    site.local.email = email;
+    try core.sites.save(config, site);
+
+    try out.print("{s} is {s}'s admin once they open this link and set a password " ++
+        "(good for an hour, once; `publr admin {s} {s}` again for a new one):\n  {s}{s}\n", .{
+        email,
+        site.name,
+        email,
+        site.name,
+        try server.admin_origin(config.arena, site),
+        link.path,
+    });
 }
 
 /// The path of a whole address on the site (`http://admin.shop.localhost/admin/x` is
@@ -1980,6 +2186,38 @@ fn first_on_path(config: *const Config, arena: std.mem.Allocator) ?[]const u8 {
     return null;
 }
 
+/// How to type this command in the shell that ran it: `publr` when the PATH finds this one,
+/// else its full path, quoted when it has a space (a shell opened before install.sh added
+/// the PATH line, as an agent's is; Desktop's command inside the app).
+fn typed(config: *const Config, self_path: []const u8) []const u8 {
+    const cwd = std.Io.Dir.cwd();
+    const self_real = cwd.realPathFileAlloc(config.io, self_path, config.arena) catch self_path;
+
+    if (first_on_path(config, config.arena)) |first| {
+        const first_real = cwd.realPathFileAlloc(config.io, first, config.arena) catch first;
+
+        if (std.mem.eql(u8, first_real, self_real)) {
+            return "publr";
+        }
+    }
+
+    // The link install.sh and Desktop make has no space in it.
+    if (config.environ.get("HOME")) |home| {
+        const linked = std.fs.path.join(config.arena, &.{ home, ".local", "bin", "publr" }) catch return self_path;
+        const linked_real = cwd.realPathFileAlloc(config.io, linked, config.arena) catch "";
+
+        if (std.mem.eql(u8, linked_real, self_real)) {
+            return linked;
+        }
+    }
+
+    if (std.mem.indexOfScalar(u8, self_path, ' ') != null) {
+        return std.fmt.allocPrint(config.arena, "\"{s}\"", .{self_path}) catch self_path;
+    }
+
+    return self_path;
+}
+
 /// The invitation, for the agent to ask the person in, with what a yes runs; only when
 /// Desktop is missing and someone sits at this computer's screen.
 fn invite(config: *const Config, out: *std.Io.Writer) !void {
@@ -2016,7 +2254,7 @@ fn configure(config: *Config, out: *std.Io.Writer, rest: []const []const u8) !vo
         const whose = if (config.admin.len == 0 and admin.len > 0) " (the Cloud account)" else "";
 
         try out.print("admin           {s}{s}\n", .{
-            if (admin.len > 0) admin else "not set: not signed in to Cloud, so the setup page asks",
+            if (admin.len > 0) admin else "not set: not signed in to Cloud, so a new site's admin is this computer's account",
             whose,
         });
         try out.print("language        {s}\n", .{if (config.language.len > 0) config.language else "English"});
@@ -2333,6 +2571,10 @@ fn as_agent(
     defer out.flush() catch {};
 
     try core.agent.before(init, config, site, publr, out);
+
+    if (std.mem.eql(u8, words[0], "agents")) {
+        tell_if_older(config, try std.process.executablePathAlloc(init.io, config.arena), publr);
+    }
 
     var argv: std.ArrayList([]const u8) = .empty;
 

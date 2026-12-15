@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "publr"
+version = "0.1.0"
+description = "Make, run, clone and deploy Publr sites: installs the publr command (macOS, Linux) and runs it"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Publr" }]
+keywords = ["publr", "cms", "sites", "agents"]
+requires-python = ">=3.8"
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://publr.app/agents"
+Source = "https://github.com/publr-org/cli"
+
+[project.scripts]
+publr = "publr:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["publr"]

@@ -1,6 +1,9 @@
 #!/bin/sh
 # The publr command for your OS and CPU, on your PATH:
 #   curl -fsSL https://publr.dev/install.sh | sh
+# and, in the same step, a first site, made, started and opened, its last line the one to run
+# next (an agent starts here):
+#   curl -fsSL https://publr.dev/install.sh | sh -s -- new <name> --for "<what the person asked>"
 #
 # It makes, runs, clones and deploys Publr sites; each site runs the Publr release it pins,
 # fetched by the command when first needed. On a Mac, Homebrew does the same:
@@ -14,7 +17,9 @@
 #   PUBLR_BINARY=<file>       a publr command you built, copied instead of downloaded
 #   PUBLR_FIRST_SITE=<name>   a first site made right after, in ~/Publr
 #   PUBLR_FETCH=0             no Publr release fetched now (the first `publr new` does)
-# Nothing is asked: it runs piped into sh, from an agent as from a person.
+# Nothing is asked: it runs piped into sh, from an agent as from a person. In an agent's
+# sandbox (no network, or no writes outside the project) run it outside the sandbox: it
+# downloads, and writes ~/.local/bin, ~/Publr and the command's config folder.
 # Run again to update the command; sites and the Publr releases they run stay as they are.
 # With Publr Desktop installed it adds nothing: Desktop carries the command and updates it,
 # and ~/.local/bin/publr is made a link to Desktop's if it is not one already.
@@ -22,6 +27,12 @@
 # A server that only runs a site needs no command: download a Publr release for it from
 # https://github.com/publr-org/publr/releases.
 set -eu
+
+# `new <name> [flags]`: the words `publr new` takes, run once the command is installed.
+if [ "$#" -gt 0 ] && [ "$1" != "new" ]; then
+    echo "publr: install.sh takes \`new <name> --for \"<what the person asked>\"\` or nothing" >&2
+    exit 2
+fi
 
 repo="https://github.com/publr-org/cli/releases"
 version="${PUBLR_VERSION:-latest}"
@@ -52,7 +63,8 @@ download() {
 
     echo "publr: downloading $url"
     if ! curl -fsSL "$url" -o "$tmp/publr" || ! curl -fsSL "$url.sha256" -o "$tmp/publr.sha256"; then
-        echo "publr: no $file at $repo ($version); build one (zig build in cli) and run this with" >&2
+        echo "publr: could not download $file from $repo ($version). In a sandbox with no network," >&2
+        echo "       run this outside it. Or build one (zig build in cli) and run this with" >&2
         echo "       PUBLR_BINARY=<path to zig-out/bin/publr>" >&2
         exit 1
     fi
@@ -78,7 +90,10 @@ for app in "/Applications/Publr Desktop.app" "$HOME/Applications/Publr Desktop.a
     fi
 done
 
-mkdir -p "$bin_dir"
+if ! mkdir -p "$bin_dir" 2>/dev/null || [ ! -w "$bin_dir" ]; then
+    echo "publr: $bin_dir cannot be written; in a sandbox, run this outside it" >&2
+    exit 1
+fi
 if [ -n "$desktop_publr" ]; then
     if [ "$(readlink "$bin_dir/publr" 2>/dev/null || true)" != "$desktop_publr" ]; then
         rm -f "$bin_dir/publr"
@@ -120,7 +135,10 @@ case ":$PATH:" in
             echo "publr: $profile could not be written; add this line to your shell's profile:"
             echo "  $line"
         fi
-        echo "publr: new terminals find \`publr\`; this one does not yet: run it as $publr"
+        # With `new`, its last line names the command as this shell can run it.
+        if [ "$#" -eq 0 ]; then
+            echo "publr: new terminals find \`publr\`; this one does not yet: run it as $publr"
+        fi
         ;;
 esac
 
@@ -133,6 +151,14 @@ if [ "${PUBLR_FETCH:-1}" != "0" ]; then
     fi
 fi
 
+# `new <name> --for "<request>"` given: the site made, started and opened; `publr new` ends
+# with the one line to run next.
+if [ "$#" -gt 0 ]; then
+    rm -rf "$tmp"
+    trap - EXIT
+    exec "$bin_dir/publr" "$@"
+fi
+
 site="${PUBLR_FIRST_SITE:-}"
 if [ -n "$site" ] && [ "$site" != "-" ]; then
     "$bin_dir/publr" new "$site"
@@ -143,9 +169,5 @@ else
         "$bin_dir/publr" desktop invite || true
     fi
     echo
-    echo "Next:"
-    echo "  $publr new <name> --for \"<what the site is for>\""
-    echo "      a site in ~/Publr, started and opened, with the presets and plugins that fit"
-    echo "  then, in its folder: $publr agents"
-    echo "      how to build on it"
+    echo "Next: $publr new <name> --for \"<what the person asked>\""
 fi

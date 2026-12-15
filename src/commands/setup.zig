@@ -19,13 +19,15 @@ const opener: []const u8 = switch (builtin.os.tag) {
 };
 
 const usage =
-    \\usage: publr setup cursor|claude|codex|vscode [--remove]
+    \\usage: publr setup cursor|claude|codex|vscode|gemini|antigravity [--remove]
     \\       publr setup cloud
     \\
-    \\Adds Publr to that tool for every project: open a project's folder there and ask. It
+    \\Adds Publr to that tool for every project: its build-on-publr skill, so it knows how
+    \\to build with Publr, and `publr mcp`. Open a project's folder there and ask. It
     \\works on every site on this computer with no approval asked, sites made later
     \\included; a self-hosted site or Cloud project asks once, in your browser.
-    \\--remove takes Publr out of the tool; with no tool left, the sites here revoke it.
+    \\--remove takes Publr and its skill out of the tool; with no tool left, the sites
+    \\here revoke it.
     \\cloud: AI tools approved once for every project of your Publr Cloud account.
     \\
 ;
@@ -35,6 +37,8 @@ pub const Tool = enum {
     claude,
     codex,
     vscode,
+    gemini,
+    antigravity,
 };
 
 pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8) !u8 {
@@ -75,14 +79,40 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8
         return remove(init, out, chosen);
     }
 
+    return connect(init, out, chosen, binary);
+}
+
+/// Publr added to `chosen`: `publr mcp` in its settings, the build-on-publr skill where it
+/// reads its person's skills, and its device on every site here.
+fn connect(init: std.process.Init, out: *std.Io.Writer, chosen: Tool, binary: []const u8) !u8 {
+    std.debug.assert(binary.len > 0);
+
+    const arena = init.arena.allocator();
     const added = switch (chosen) {
         .cursor => try cursor(init, out, binary),
         .vscode => try vscode(init, out, binary),
         .claude, .codex => try command(init, out, try steps_for(arena, chosen, binary)),
+        .gemini, .antigravity => try settings_entry(init, out, chosen, binary),
     };
 
     if (added != 0) {
         return added;
+    }
+
+    const home = init.environ_map.get("HOME") orelse return error.NoHome;
+
+    if (core.skill.add_to_tool(init.io, arena, home, @tagName(chosen))) |_| {
+        try out.print("{s} knows how to build with Publr: its {s} skill is in {s}.\n", .{
+            core.tool_device.title(@tagName(chosen)),
+            core.skill.name,
+            (try core.skill.tool_dir(arena, home, @tagName(chosen))).?,
+        });
+    } else |err| {
+        std.debug.print("publr setup: the {s} skill could not be written for {t}: {t}\n", .{
+            core.skill.name,
+            chosen,
+            err,
+        });
     }
 
     var config = try core.Config.load(init.io, arena, init.environ_map);
@@ -143,12 +173,21 @@ fn remove(init: std.process.Init, out: *std.Io.Writer, tool: Tool) !u8 {
             home,
             "Library/Application Support/Code/User/mcp.json",
         }), "servers"),
+        .gemini, .antigravity => try remove_entry(init, try std.fs.path.join(arena, &.{ home, settings_file(tool) }), "mcpServers"),
     };
 
     if (!removed) {
         std.debug.print("publr setup: Publr could not be taken out of {t}; remove its " ++
             "\"publr\" entry in the tool's MCP settings\n", .{tool});
     }
+
+    core.skill.remove_from_tool(init.io, arena, home, @tagName(tool)) catch |err| {
+        std.debug.print("publr setup: the {s} skill could not be taken out of {t}: {t}\n", .{
+            core.skill.name,
+            tool,
+            err,
+        });
+    };
 
     var config = try core.Config.load(init.io, arena, init.environ_map);
     const revoked = try core.tool_device.disconnect(&config, @tagName(tool));
@@ -158,6 +197,84 @@ fn remove(init: std.process.Init, out: *std.Io.Writer, tool: Tool) !u8 {
         "revoked on {d}).\n", .{ title, title, revoked });
 
     return if (removed) 0 else 1;
+}
+
+/// The settings file, under the home folder, where the tool reads its MCP servers for every
+/// project: Gemini CLI's user settings (geminicli.com/docs/tools/mcp-server) and the file
+/// Antigravity's app, IDE and CLI share (antigravity.google/docs/mcp).
+fn settings_file(tool: Tool) []const u8 {
+    return switch (tool) {
+        .gemini => ".gemini/settings.json",
+        .antigravity => ".gemini/config/mcp_config.json",
+        else => unreachable,
+    };
+}
+
+/// The `publr` entry written under `mcpServers` in the tool's settings file, the rest of the
+/// file kept; the folder of each session is the one the tool starts it in.
+fn settings_entry(init: std.process.Init, out: *std.Io.Writer, tool: Tool, binary: []const u8) !u8 {
+    std.debug.assert(binary.len > 0);
+
+    const arena = init.arena.allocator();
+    const home = init.environ_map.get("HOME") orelse return error.NoHome;
+    const path = try std.fs.path.join(arena, &.{ home, settings_file(tool) });
+    const entry = try std.json.Stringify.valueAlloc(arena, .{
+        .command = binary,
+        .args = .{ "mcp", "--tool", @tagName(tool) },
+    }, .{});
+
+    if (!try add_entry(init.io, arena, path, entry)) {
+        std.debug.print("publr setup: {s} could not be read as JSON; add this to it under " ++
+            "\"mcpServers\":\n\"publr\": {s}\n", .{ path, entry });
+        return 1;
+    }
+
+    try out.print("Added to {s} for every project, as publr. Open a project's folder there " ++
+        "and ask.\n", .{core.tool_device.title(@tagName(tool))});
+
+    return 0;
+}
+
+/// `entry` (JSON) as the `publr` server under `mcpServers` in the JSON file at `path`, made
+/// when missing; false when the file is not JSON.
+fn add_entry(io: std.Io, arena: std.mem.Allocator, path: []const u8, entry: []const u8) !bool {
+    const cwd = std.Io.Dir.cwd();
+    const text = cwd.readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => "{}",
+        else => return err,
+    };
+    var parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return false;
+
+    if (parsed != .object) {
+        return false;
+    }
+
+    const servers = try parsed.object.getOrPut(arena, "mcpServers");
+
+    if (servers.found_existing and servers.value_ptr.* != .object) {
+        return false;
+    }
+
+    if (!servers.found_existing) {
+        servers.value_ptr.* = .{
+            .object = .empty,
+        };
+    }
+
+    try servers.value_ptr.object.put(arena, "publr", try std.json.parseFromSliceLeaky(std.json.Value, arena, entry, .{}));
+
+    if (std.fs.path.dirname(path)) |dir| {
+        try cwd.createDirPath(io, dir);
+    }
+
+    try cwd.writeFile(io, .{
+        .sub_path = path,
+        .data = try std.json.Stringify.valueAlloc(arena, parsed, .{
+            .whitespace = .indent_2,
+        }),
+    });
+
+    return true;
 }
 
 /// The `publr` entry taken out of a tool's JSON settings, under `key`. True when it is gone
@@ -220,10 +337,10 @@ fn agent_running(environ: *const std.process.Environ.Map) ?[]const u8 {
 /// The tool's own commands that add `<binary> mcp` to it, after taking any older entry away.
 pub fn steps_for(arena: std.mem.Allocator, tool: Tool, binary: []const u8) !Steps {
     std.debug.assert(binary.len > 0);
-    std.debug.assert(tool != .cursor and tool != .vscode);
+    std.debug.assert(tool == .claude or tool == .codex);
 
     return switch (tool) {
-        .cursor, .vscode => unreachable,
+        .cursor, .vscode, .gemini, .antigravity => unreachable,
         .claude => .{
             .remove = &.{ "claude", "mcp", "remove", "--scope", "user", "publr" },
             .add = try arena.dupe([]const u8, &.{ "claude", "mcp", "add", "--scope", "user", "publr", "--", binary, "mcp", "--tool", "claude" }),
@@ -369,6 +486,135 @@ fn spawn_ok(
     return term == .exited and term.exited == 0;
 }
 
+/// The commands a person starts with, on which the tools are offered: `new`, `init`, `ls`,
+/// `start`, `open`.
+pub fn offers_on(word: []const u8) bool {
+    for ([_][]const u8{ "new", "init", "ls", "start", "open" }) |one| {
+        if (std.mem.eql(u8, word, one)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// Asked once on this computer, of a person at a terminal (never of an agent, a script or
+/// Publr Desktop running the command): each AI tool found here without the build-on-publr
+/// skill is offered Publr, added as `publr setup <tool>` adds it. Publr Desktop's welcome
+/// offers the same with Connect. Nothing found: nothing asked, and asked again once a tool
+/// is here. Never fails the command it runs before.
+pub fn offer(init: std.process.Init, config: *const core.Config, out: *std.Io.Writer) void {
+    offer_tools(init, config, out) catch |err| {
+        std.debug.print("publr: the AI tools here could not be offered Publr: {t}\n", .{err});
+    };
+}
+
+fn offer_tools(init: std.process.Init, config: *const core.Config, out: *std.Io.Writer) !void {
+    if (builtin.os.tag == .windows or core.agent.tool_of(init.environ_map) != null) {
+        return;
+    }
+
+    const stdin = std.Io.File.stdin();
+    const stderr = std.Io.File.stderr();
+
+    if (!(stdin.isTty(init.io) catch false) or !(stderr.isTty(init.io) catch false)) {
+        return;
+    }
+
+    if (core.skill.offered(config)) {
+        return;
+    }
+
+    const arena = init.arena.allocator();
+    const home = init.environ_map.get("HOME") orelse return;
+    var offered: [tools.len]Tool = undefined;
+    var count: u32 = 0;
+
+    for (tools) |tool| {
+        if (found(init, arena, home, tool) and !core.skill.in_tool(init.io, arena, home, @tagName(tool))) {
+            offered[count] = tool;
+            count += 1;
+        }
+    }
+
+    if (count == 0) {
+        return;
+    }
+
+    // Marked before asking: a person who leaves halfway is not asked again.
+    try core.skill.mark_offered(config);
+
+    const binary = try std.process.executablePathAlloc(init.io, arena);
+
+    std.debug.print("Publr can be added to the AI tools on this computer: each then knows how " ++
+        "to build with Publr\n(its build-on-publr skill) and works on every site here. " ++
+        "Later: `publr setup <tool>`, `--remove` takes it out.\n", .{});
+
+    for (offered[0..count]) |tool| {
+        std.debug.print("Add Publr to {s}? [Y/n] ", .{core.tool_device.title(@tagName(tool))});
+
+        var buffer: [64]u8 = undefined;
+        var reader = stdin.readerStreaming(init.io, &buffer);
+        const line = reader.interface.takeDelimiterExclusive('\n') catch null;
+        const answer = std.mem.trim(u8, line orelse "n", " \r\t");
+        const yes = answer.len == 0 or std.ascii.eqlIgnoreCase(answer, "y") or
+            std.ascii.eqlIgnoreCase(answer, "yes");
+
+        if (yes) {
+            _ = connect(init, out, tool, binary) catch |err| {
+                std.debug.print("publr setup {t}: {t}\n", .{ tool, err });
+            };
+            try out.flush();
+        }
+    }
+
+    std.debug.print("\n", .{});
+}
+
+const tools = [_]Tool{ .claude, .codex, .cursor, .vscode, .gemini, .antigravity };
+
+/// Whether `tool` is on this computer: its command on the PATH, or its app.
+fn found(init: std.process.Init, arena: std.mem.Allocator, home: []const u8, tool: Tool) bool {
+    const command_name: []const u8 = switch (tool) {
+        .claude => "claude",
+        .codex => "codex",
+        .cursor => "cursor",
+        .vscode => "code",
+        .gemini => "gemini",
+        .antigravity => "agy",
+    };
+    const app: []const u8 = switch (tool) {
+        .claude, .codex, .gemini => "",
+        .cursor => "Cursor.app",
+        .vscode => "Visual Studio Code.app",
+        .antigravity => "Antigravity.app",
+    };
+    const cwd = std.Io.Dir.cwd();
+
+    if (builtin.os.tag == .macos and app.len > 0) {
+        for ([_][]const u8{ "/Applications", "Applications" }) |folder| {
+            const base = if (std.fs.path.isAbsolute(folder)) "" else home;
+            const path = std.fs.path.join(arena, &.{ base, folder, app }) catch return false;
+
+            if (cwd.access(init.io, path, .{})) |_| {
+                return true;
+            } else |_| {}
+        }
+    }
+
+    var dirs = std.mem.tokenizeScalar(u8, init.environ_map.get("PATH") orelse "", ':');
+
+    while (dirs.next()) |dir| {
+        const path = std.fs.path.join(arena, &.{ dir, command_name }) catch return false;
+
+        if (cwd.access(init.io, path, .{})) |_| {
+            return true;
+        } else |_| {}
+    }
+
+    return false;
+}
+
 test "Cursor's link carries the binary and passes each window's folder" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -411,4 +657,46 @@ test "Claude Code and Codex are given this command's `mcp`" {
     try std.testing.expectEqualStrings("claude", claude.add[claude.add.len - 1]);
     try std.testing.expectEqualStrings("remove", claude.remove[2]);
     try std.testing.expectEqualStrings("/opt/publr", codex.add[codex.add.len - 4]);
+}
+
+test "Gemini CLI's and Antigravity's settings get the publr server, the rest kept" {
+    var scratch = std.testing.tmpDir(.{});
+    defer scratch.cleanup();
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const root = try scratch.dir.realPathFileAlloc(io, ".", arena);
+    const fresh = try std.fs.path.join(arena, &.{ root, ".gemini/config/mcp_config.json" });
+    const kept = try std.fs.path.join(arena, &.{ root, "settings.json" });
+    const entry =
+        \\{"command":"/opt/publr","args":["mcp","--tool","gemini"]}
+    ;
+
+    try std.testing.expect(try add_entry(io, arena, fresh, entry));
+
+    const made = try scratch.dir.readFileAlloc(io, ".gemini/config/mcp_config.json", arena, .limited(1 << 16));
+
+    try std.testing.expect(std.mem.indexOf(u8, made, "\"/opt/publr\"") != null);
+
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "settings.json",
+        .data = "{\"theme\": \"dark\", \"mcpServers\": {\"other\": {\"command\": \"x\"}}}",
+    });
+    try std.testing.expect(try add_entry(io, arena, kept, entry));
+    try std.testing.expect(try add_entry(io, arena, kept, entry));
+
+    const both = try scratch.dir.readFileAlloc(io, "settings.json", arena, .limited(1 << 16));
+
+    try std.testing.expect(std.mem.indexOf(u8, both, "\"theme\": \"dark\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, both, "\"other\"") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, both, "\"publr\""));
+
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "settings.json",
+        .data = "// not JSON\n{}",
+    });
+    try std.testing.expect(!try add_entry(io, arena, kept, entry));
 }

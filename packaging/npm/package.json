@@ -1,0 +1,18 @@
+{
+  "name": "@publr/cli",
+  "version": "0.1.0",
+  "description": "Make, run, clone and deploy Publr sites: installs the publr command (macOS, Linux) and runs it",
+  "homepage": "https://publr.app/agents",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/publr-org/cli.git",
+    "directory": "packaging/npm"
+  },
+  "license": "Apache-2.0",
+  "author": "Publr",
+  "keywords": ["publr", "cms", "sites", "agents"],
+  "os": ["darwin", "linux"],
+  "bin": { "publr": "bin/publr.js" },
+  "files": ["bin/publr.js", "README.md"],
+  "publishConfig": { "access": "public" }
+}

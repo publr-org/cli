@@ -386,6 +386,8 @@ const known = [_]struct {
     .{ .id = "cursor", .title = "Cursor", .client = "cursor" },
     .{ .id = "vscode", .title = "VS Code", .client = "visual studio code" },
     .{ .id = "windsurf", .title = "Windsurf", .client = "windsurf" },
+    .{ .id = "antigravity", .title = "Antigravity", .client = "antigravity" },
+    .{ .id = "gemini", .title = "Gemini CLI", .client = "gemini" },
 };
 
 /// The tool's name as people read it; an unknown one as it is.

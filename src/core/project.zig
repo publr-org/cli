@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const cloud_login = @import("cloud_login.zig");
+const computer = @import("computer.zig");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const server = @import("server.zig");
@@ -21,7 +22,8 @@ pub const Options = struct {
     /// The release to pin; the newest when empty.
     publr: []const u8 = "",
     /// The site's first admin, ahead of the config's (`config admin`); empty leaves it to the
-    /// config, else the Cloud account signed in here, else the setup page.
+    /// config, else the Cloud account signed in here, else this computer's account
+    /// (`computer.email`).
     admin: []const u8 = "",
     /// That admin's name; empty names them by their email.
     admin_name: []const u8 = "",
@@ -317,8 +319,10 @@ pub fn admin_email(config: *const Config, options: Options) ![]const u8 {
     return if (config.admin.len > 0) config.admin else cloud_login.account(config);
 }
 
-/// The site's first admin (`admin_email`), made before it first starts, with a
-/// password of its own nobody types (the command signs them in); none leaves it to the setup page.
+/// The site's first admin, made before it first starts, with a password of its own nobody
+/// types (the command signs them in): the person's account (`admin_email`), else this
+/// computer's (`computer.email`), so a new site always opens signed in, never on the setup
+/// page. Signing in to Cloud later gives such a site the account (`claim`).
 fn make_admin(
     config: *const Config,
     site: *Site,
@@ -329,12 +333,8 @@ fn make_admin(
     std.debug.assert(publr.len > 0);
     std.debug.assert(site.folder.len > 0);
 
-    const email = try admin_email(config, options);
-
-    if (email.len == 0) {
-        return;
-    }
-
+    const person = try admin_email(config, options);
+    const email = if (person.len > 0) person else computer.email(config.io, config.arena, config.environ);
     const given_name = if (options.admin.len > 0) options.admin_name else config.admin_name;
     const name = if (given_name.len > 0) given_name else email[0 .. std.mem.indexOfScalar(u8, email, '@') orelse email.len];
 

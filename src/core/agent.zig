@@ -139,6 +139,15 @@ pub fn device_of(
 
 const device_file = ".publr/agent-device";
 
+/// Forgets the site's agent device, gone with the account that approved it, so the next
+/// command makes a new one with the admin the site has now.
+pub fn forget_device(io: std.Io, folder: []const u8) void {
+    var dir = std.Io.Dir.cwd().openDir(io, folder, .{}) catch return;
+    defer dir.close(io);
+
+    dir.deleteFile(io, device_file) catch {};
+}
+
 /// "<tool> on <computer>".
 fn name_of(arena: std.mem.Allocator, tool: []const u8) ![]const u8 {
     var buffer: [std.posix.HOST_NAME_MAX]u8 = undefined;

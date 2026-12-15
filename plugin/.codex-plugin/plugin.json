@@ -2,9 +2,22 @@
   "name": "build-on-publr",
   "version": "0.4.0",
   "description": "Build sites and apps on Publr: installs the publr command when missing and hands over to the skill and guide it carries",
+  "author": { "name": "Publr", "url": "https://publr.org" },
+  "homepage": "https://publr.app/agents",
+  "repository": "https://github.com/publr-org/cli",
+  "license": "Apache-2.0",
+  "keywords": ["publr", "cms", "sites"],
   "skills": "./skills/",
   "interface": {
     "displayName": "Build on Publr",
-    "shortDescription": "Build sites and apps with the publr command"
+    "shortDescription": "Build sites with Publr",
+    "longDescription": "Build sites and apps on Publr, from the first prompt to a running site. The skill installs the publr command when it is missing (macOS, Linux), makes a site with `publr new`, and hands over to the full skill and the guide the command carries, so they always match the Publr you build on.",
+    "developerName": "Publr",
+    "category": "Productivity",
+    "capabilities": [],
+    "websiteURL": "https://publr.app/agents",
+    "defaultPrompt": ["Build me a bakery site with online orders on Publr"],
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
   }
 }

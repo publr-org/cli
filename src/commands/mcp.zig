@@ -50,8 +50,9 @@ const usage =
     \\An MCP server over standard input and output, for an agent's tool on this computer. It
     \\works on the site the folder names in .publr/site, or the site the folder is, and passes
     \\every message there. Without --folder, the folder the tool starts it in. --tool names
-    \\the tool (claude, codex, cursor, vscode), as `publr setup` writes it: each tool works
-    \\as its own device; without it, the name the tool gives when it connects.
+    \\the tool (claude, codex, cursor, vscode, gemini, antigravity), as `publr setup` writes
+    \\it: each tool works as its own device; without it, the name the tool gives when it
+    \\connects.
     \\
 ;
 

@@ -19,5 +19,6 @@
         "src",
         "skills",
         "plugins",
+        "plugin",
     },
 }

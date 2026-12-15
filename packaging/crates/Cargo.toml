@@ -1,0 +1,15 @@
+[package]
+name = "publr"
+version = "0.1.0"
+edition = "2021"
+description = "Make, run, clone and deploy Publr sites: installs the publr command (macOS, Linux) and runs it"
+license = "Apache-2.0"
+homepage = "https://publr.app/agents"
+repository = "https://github.com/publr-org/cli"
+readme = "README.md"
+keywords = ["publr", "cms", "sites", "agents"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "publr"
+path = "src/main.rs"

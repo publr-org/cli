@@ -64,7 +64,10 @@ pub const Config = struct {
             .folders = &.{},
         };
 
-        try std.Io.Dir.cwd().createDirPath(io, root);
+        std.Io.Dir.cwd().createDirPath(io, root) catch |err| switch (err) {
+            error.PermissionDenied, error.AccessDenied => return refused(root),
+            else => return err,
+        };
 
         const file_path = try config.path(&.{file_name});
         const text = std.Io.Dir.cwd().readFileAllocOptions(
@@ -76,6 +79,7 @@ pub const Config = struct {
             0,
         ) catch |err| switch (err) {
             error.FileNotFound => return config,
+            error.PermissionDenied, error.AccessDenied => return refused(file_path),
             else => return err,
         };
         const File = struct {
@@ -231,6 +235,18 @@ pub const Config = struct {
         return found;
     }
 };
+
+/// What to do when the system refuses `path`, one of the command's own: printed, then
+/// `error.Refused`, which `main` prints nothing more for.
+pub fn refused(path: []const u8) error{Refused} {
+    std.debug.assert(path.len > 0);
+
+    std.debug.print("publr: this computer refused access to {s}\n" ++
+        "  In a sandbox, run publr outside it, or point its folders at ones it may write:\n" ++
+        "  PUBLR_CONFIG=$PWD/.publr/config PUBLR_CACHE_DIR=$PWD/.publr/cache publr ...\n", .{path});
+
+    return error.Refused;
+}
 
 /// `$PUBLR_CONFIG`, else the system's place: `~/Library/Application Support/Publr` (macOS),
 /// `$XDG_CONFIG_HOME/publr` or `~/.config/publr` (Linux).

@@ -109,6 +109,8 @@ pub const Plugin = struct {
     name: []const u8,
     label: []const u8 = "",
     summary: []const u8 = "",
+    /// What it is not for, in the catalog's words; empty from a Publr before it said so.
+    scope: []const u8 = "",
     requires: []const []const u8 = &.{},
     fit: f64 = 0,
 };
@@ -233,7 +235,9 @@ pub fn render(writer: *std.Io.Writer, plan: Plan) !void {
         try writer.print("Started from the {s} preset (`{s}`).\n\n", .{ pick.label, pick.preset });
     }
 
-    try writer.writeAll("## Plugins that fit\n\n");
+    try writer.writeAll("## Plugins that may fit\n\nThe website starter already has `pages`, for the site's pages; " ++
+        "content types, settings, media and prices need no plugin. Install any other plugin " ++
+        "only when the request names what it does.\n\n");
 
     switch (plan.found) {
         .plugins => |plugins| {
@@ -244,12 +248,13 @@ pub fn render(writer: *std.Io.Writer, plan: Plan) !void {
             for (plugins) |plugin| {
                 const label = if (plugin.label.len > 0) plugin.label else plugin.name;
 
-                try writer.print("- {s} (`{s}`): {s}\n  `publr plugin install --name {s}`\n", .{
-                    label,
-                    plugin.name,
-                    plugin.summary,
-                    plugin.name,
-                });
+                try writer.print("- {s} (`{s}`): {s}\n", .{ label, plugin.name, plugin.summary });
+
+                if (plugin.scope.len > 0) {
+                    try writer.print("  Scope: {s}\n", .{plugin.scope});
+                }
+
+                try writer.print("  `publr plugin install --name {s}`\n", .{plugin.name});
             }
         },
         .unavailable => try writer.writeAll("This site's Publr cannot ask the marketplace " ++

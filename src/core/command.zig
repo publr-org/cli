@@ -57,6 +57,58 @@ pub fn replaces(
     };
 }
 
+/// The oldest command the guide of the Publr at `publr` expects, from its `--version --json`
+/// (`"command": "0.4.0"`); null when it does not say (an older Publr) or does not run.
+pub fn expected_by(io: std.Io, arena: std.mem.Allocator, publr: []const u8) ?std.SemanticVersion {
+    std.debug.assert(publr.len > 0);
+
+    const result = std.process.run(arena, io, .{
+        .argv = &.{ publr, "--version", "--json" },
+    }) catch return null;
+
+    if (result.term != .exited or result.term.exited != 0) {
+        return null;
+    }
+
+    const Answer = struct {
+        command: []const u8 = "",
+    };
+    const answer = std.json.parseFromSliceLeaky(Answer, arena, result.stdout, .{
+        .ignore_unknown_fields = true,
+    }) catch return null;
+
+    return std.SemanticVersion.parse(answer.command) catch null;
+}
+
+/// The one line saying this command (`ours`) is older than the one a site's Publr expects,
+/// with how to update it from where it came from (`origin`, `desktop.origin`); null when it
+/// is not older.
+pub fn older_note(
+    arena: std.mem.Allocator,
+    ours: []const u8,
+    expected: std.SemanticVersion,
+    origin: ?[]const u8,
+) !?[]const u8 {
+    const own = std.SemanticVersion.parse(ours) catch return null;
+
+    if (own.order(expected) != .lt) {
+        return null;
+    }
+
+    const update = if (origin) |from|
+        if (std.mem.eql(u8, from, "Publr Desktop"))
+            "update Publr Desktop"
+        else if (std.mem.eql(u8, from, "Homebrew"))
+            "brew upgrade publr"
+        else
+            "curl -fsSL https://publr.dev/install.sh | sh"
+    else
+        "curl -fsSL https://publr.dev/install.sh | sh";
+
+    return try std.fmt.allocPrint(arena, "This site's Publr expects publr command {f} or later; " ++
+        "this one is {s}. Update it: {s}", .{ expected, ours, update });
+}
+
 /// Both paths name one file, links followed.
 fn same_file(io: std.Io, arena: std.mem.Allocator, left: []const u8, right: []const u8) bool {
     const cwd = std.Io.Dir.cwd();
@@ -75,6 +127,25 @@ test "a version read from what --version prints" {
 
     try std.testing.expect(parse_answer("Usage: publr [--db <path>]\n") == null);
     try std.testing.expect(parse_answer("") == null);
+}
+
+test "an older command than the site's Publr expects says so, in one line" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const expected = try std.SemanticVersion.parse("0.4.0");
+
+    const older = (try older_note(arena, "0.3.4", expected, "Homebrew")).?;
+    try std.testing.expectEqualStrings("This site's Publr expects publr command 0.4.0 or later; " ++
+        "this one is 0.3.4. Update it: brew upgrade publr", older);
+
+    const plain = (try older_note(arena, "0.3.9", expected, null)).?;
+    try std.testing.expect(std.mem.endsWith(u8, plain, "curl -fsSL https://publr.dev/install.sh | sh"));
+
+    try std.testing.expect(try older_note(arena, "0.4.0", expected, null) == null);
+    try std.testing.expect(try older_note(arena, "0.5.1", expected, null) == null);
+    try std.testing.expect(try older_note(arena, "not a version", expected, null) == null);
 }
 
 test "the newer command takes over the helper and router, never the older" {

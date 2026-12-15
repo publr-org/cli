@@ -49,6 +49,79 @@ pub fn installed(io: std.Io, arena: std.mem.Allocator, environ: *const Environ) 
     return if (exists(io, own)) own else null;
 }
 
+/// Desktop's command run by its full path in an account where Desktop never started (it was
+/// installed by another macOS account): `~/.local/bin/publr` made a link to it and that folder
+/// added to the shell's profile, as Desktop does when it starts (`command_line.zig`) and
+/// install.sh does. Only where nothing is there yet (a link to a Desktop gone is replaced);
+/// a copy there is Desktop's to replace. Answers the line to tell the person, or null.
+pub fn put_on_path(io: std.Io, arena: std.mem.Allocator, environ: *const Environ, self_path: []const u8) ?[]const u8 {
+    if (comptime builtin.os.tag != .macos) {
+        return null;
+    }
+
+    if (std.mem.indexOf(u8, self_path, ".app/Contents/MacOS/") == null) {
+        return null;
+    }
+
+    const home = environ.get("HOME") orelse return null;
+    const cwd = std.Io.Dir.cwd();
+    const bin = std.fs.path.join(arena, &.{ home, ".local", "bin" }) catch return null;
+    const at = std.fs.path.join(arena, &.{ bin, "publr" }) catch return null;
+
+    // There, and it runs: nothing to do. A link to nothing goes.
+    if (cwd.access(io, at, .{})) |_| return null else |_| {}
+
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+
+    if (cwd.readLink(io, at, &buffer)) |_| {
+        cwd.deleteFile(io, at) catch return null;
+    } else |_| {}
+
+    cwd.createDirPath(io, bin) catch return null;
+    cwd.symLink(io, self_path, at, .{}) catch return null;
+
+    const profile = add_to_profile(io, arena, environ, home, bin) catch null;
+
+    if (profile) |path| {
+        return std.fmt.allocPrint(arena, "publr: {s} now runs Publr Desktop's command; {s} " ++
+            "puts it on the PATH, so new terminals find `publr`", .{ at, path }) catch null;
+    }
+
+    return std.fmt.allocPrint(arena, "publr: {s} now runs Publr Desktop's command; new " ++
+        "terminals find `publr` when {s} is on the PATH", .{ at, bin }) catch null;
+}
+
+/// The PATH line install.sh adds, added once to zsh's `.zshrc` or bash's `.bashrc`; one that
+/// already names `.local/bin` is left. Answers the profile that has it, or null for another
+/// shell.
+fn add_to_profile(io: std.Io, arena: std.mem.Allocator, environ: *const Environ, home: []const u8, bin: []const u8) !?[]const u8 {
+    const profile_bytes_max = 1 << 20;
+    const shell = environ.get("SHELL") orelse return null;
+    const name = if (std.mem.endsWith(u8, shell, "/zsh"))
+        ".zshrc"
+    else if (std.mem.endsWith(u8, shell, "/bash"))
+        ".bashrc"
+    else
+        return null;
+    const cwd = std.Io.Dir.cwd();
+    const path = try std.fs.path.join(arena, &.{ home, name });
+    const text = cwd.readFileAlloc(io, path, arena, .limited(profile_bytes_max)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+
+    if (std.mem.indexOf(u8, text, ".local/bin") != null) {
+        return path;
+    }
+
+    try cwd.writeFile(io, .{
+        .sub_path = path,
+        .data = try std.fmt.allocPrint(arena, "{s}\n# publr\nexport PATH=\"{s}:$PATH\"\n", .{ text, bin }),
+    });
+
+    return path;
+}
+
 /// Where the `publr` at `path` came from: Publr Desktop, Homebrew or install.sh; null for
 /// any other (one built from source, say). Links are followed, in `path` and in `HOME`.
 pub fn origin(io: std.Io, arena: std.mem.Allocator, environ: *const Environ, given: []const u8) ?[]const u8 {

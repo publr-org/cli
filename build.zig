@@ -30,6 +30,10 @@ pub fn build(builder: *std.Build) void {
         holder.addAnonymousImport("skill_core_changes", .{
             .root_source_file = builder.path("skills/build-on-publr/references/core-changes.md"),
         });
+        // The pointer each AI tool on this computer gets, from `plugin/skills/`.
+        holder.addAnonymousImport("skill_pointer", .{
+            .root_source_file = builder.path("plugin/skills/build-on-publr/SKILL.md"),
+        });
     }
     add_compiler(builder, module, target, optimize);
 

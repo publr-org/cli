@@ -35,7 +35,9 @@ templates read at runtime, never compiled). It is never a modified core.
      A new site is `publr new` (it makes its own folder, never one inside this site), never
      an app added here unless they say so.
 2. **Find what the task needs:** `publr find "<what you want to do>"` answers the commands
-   and guide entries that fit, from the Publr in front of you. Read the entries it names.
+   and guide entries that fit, from the Publr in front of you. It matches English words only:
+   describe the task in English, translating your person's words. Read the entries it names.
+   `publr agents start` is the guide's one-screen start.
    The whole guide is `publr agents` (its SDK, its permissions, how plugins and apps are
    built); where it and this skill differ, it wins.
 3. **Find where the project runs.**
@@ -45,7 +47,12 @@ templates read at runtime, never compiled). It is never a modified core.
      from this folder goes to it: no address or flag needed.
    - **Every session is a branch**, here and elsewhere: never change the live site. First
      `publr branch create --name "<the task>"` (it answers `name`, `address`: the
-     preview, and `review`), then `publr branch locate --name <name>` for its
+     preview, and `review`); give the person the preview link (`address`) at once, as it shows
+     the work while you build. On a site on this computer, `create` also makes the site's
+     own address and its admin show the branch, with a bar saying it is your session, until
+     it is merged or discarded: the person opens the site as always and watches; what they
+     change in that admin goes into your session. Nothing to do for it, and the live site
+     stays live. Then `publr branch locate --name <name>` for its
      `folder`: every file you write (`apps/`, `plugins/`, `publr.zon`) goes there. Run each
      command from the site's folder with `--env <name>` first (`publr --env <name>
      record list`, `publr --env <name> plugin build --name <plugin>`). When done, end with
@@ -60,9 +67,11 @@ templates read at runtime, never compiled). It is never a modified core.
      `publr clone <address>` brings it down into a folder of its own, you work there, and
      `publr push` sends the work up as a branch for review (the folder is the branch: make
      none in it). When done, give the person the review link `push` prints.
-4. **Plan before code.** Say what the people running the site will see in the admin and
-   what visitors will see, in `.publr/plan.md` (`publr new --for` starts it with what was
-   asked and the plugins that fit). Agree it with the person you work for.
+4. **Ask, then plan, before code.** Ask the person first: what the site is for, what it must
+   do (sell, take bookings, send mail?) and, when the command says the site has no admin of
+   theirs yet, the email they sign in with. Then say what the people running the site will
+   see in the admin and what visitors will see, in `.publr/plan.md` (`publr new --for` starts
+   it with what was asked and the plugins that may fit). Agree it with the person you work for.
 
 ## Decide where each need goes
 
@@ -72,11 +81,18 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    entries that fit the task. Then `publr <namespace> <verb> --help` on what it found,
    and the plugins installed (`publr plugin list`). Your commands run as the site's agent
    device, here and elsewhere: never pass `--as-admin` or `--as`, which are the person's.
-   **Or Publr's marketplace has it.** Before building a feature, ask:
+   **Core first.** The website starter already has `pages`, for the site's pages. Content
+   types, settings, media and prices need no plugin. Install any other plugin only when the
+   request names what it does (selling, bookings, sending mail, several
+   languages or currencies), never because it may be needed later. Tell your person each one
+   you install and why, in their words.
+   **Then Publr's marketplace.** When the request needs such a feature, do not rebuild what a
+   plugin gives. Ask:
    `publr plugin find --request "<what your person asked, in their words>"`, then
-   `publr plugin install --name <name>` for each plugin it answers (its requirements come
-   with it). Each answers at once with an id; `publr job answer --id <id>` reads what
-   landed, `waiting` until it does. Use what they bring; build only what none of them gives.
+   `publr plugin install --name <name>` for each plugin it answers that the request needs
+   (its requirements come with it; read its `scope`, what it is not for). Each answers at
+   once with an id; `publr job answer --id <id>` reads what landed, `waiting` until it does.
+   Use what they bring; build only what none of them gives.
 2. **It is content.** A content type, a field, a settings type: made with
    `publr content_type create --definition '<json>'` (`publr content_type create --help`
    shows the definition) and edited in the admin. No plugin and no code for that. Only
@@ -85,9 +101,9 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    `publr.plugin.define` registration. The site's own settings (name, phone, opening
    hours) are a settings type made the same way (`"kind":"settings"`). Never a table of
    your own.
-   Prices are `money` fields, pictures `media`, links to other records `reference`; a
-   shop's currencies come from the `currencies` plugin (`publr plugin install --name
-   currencies`). Categories, tags and any shared list records are filed under are a
+   Prices are `money` fields (any currency, written by core), pictures `media`, links to
+   other records `reference`; a shop's currency is set on `orders`, which comes with
+   selling. Categories, tags and any shared list records are filed under are a
    **taxonomy** (`publr taxonomy create`; in a plugin `publr.taxonomy.define`), never a
    text field. Read the `hints` a command answers: each names an API that fits a field
    better.
