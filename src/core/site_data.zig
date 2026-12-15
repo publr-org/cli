@@ -187,6 +187,107 @@ pub fn media_from(config: *const Config, publr: []const u8, folder: []const u8, 
     return true;
 }
 
+/// The copy's own `media_origin`, kept aside while a pull replaces its database: the module
+/// it runs and the address it loads media from.
+pub const KeptOrigin = struct {
+    /// The module, copied beside the folder; removed with `forget`.
+    module: []const u8,
+    origin: []const u8,
+
+    pub fn forget(kept: KeptOrigin, config: *const Config) void {
+        std.debug.assert(kept.module.len > 0);
+
+        const dir = std.fs.path.dirname(kept.module) orelse return;
+
+        std.Io.Dir.cwd().deleteTree(config.io, dir) catch |err| {
+            std.log.warn("removing {s}: {t}", .{ dir, err });
+        };
+    }
+};
+
+/// The copy in `folder`'s `media_origin`, kept aside; null when it loads no media from
+/// elsewhere.
+pub fn keep_media_origin(config: *const Config, publr: []const u8, folder: []const u8) !?KeptOrigin {
+    std.debug.assert(folder.len > 0);
+
+    // Dropped error: a copy whose Publr cannot say has no origin to keep.
+    const got = project.run(config, publr, folder, &.{ "--as-admin", "plugin", "get", "--name", media_origin }) catch return null;
+    const hash = hash_in(std.json.parseFromSliceLeaky(std.json.Value, config.arena, got, .{}) catch return null) orelse return null;
+    // Dropped error: a plugin that cannot say its address loads nothing from elsewhere.
+    const said = project.run(config, publr, folder, &.{ "--as-admin", media_origin, "get" }) catch return null;
+    const Said = struct {
+        origin: []const u8 = "",
+    };
+    const origin = (std.json.parseFromSliceLeaky(Said, config.arena, said, .{
+        .ignore_unknown_fields = true,
+    }) catch return null).origin;
+
+    if (origin.len == 0) {
+        return null;
+    }
+
+    const name = try std.fmt.allocPrint(config.arena, "{s}.wasm", .{hash});
+    const from = try std.fs.path.join(config.arena, &.{ folder, "data", "plugins", name });
+    const aside = try scratch_beside(config, folder, "media-origin");
+    const module = try std.fs.path.join(config.arena, &.{ aside, name });
+
+    try std.Io.Dir.cwd().createDirPath(config.io, aside);
+    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), from, std.Io.Dir.cwd(), module, config.io, .{});
+
+    return .{
+        .module = module,
+        .origin = origin,
+    };
+}
+
+/// `kept` made the media origin of the site in `folder` again: its module added and started
+/// when the site has none, and its address set.
+pub fn give_media_origin(config: *const Config, publr: []const u8, folder: []const u8, kept: KeptOrigin) !void {
+    std.debug.assert(kept.origin.len > 0);
+
+    const listed = try project.run(config, publr, folder, &.{ "--as-admin", "plugin", "list" });
+
+    if (std.mem.indexOf(u8, listed, "\"name\":\"" ++ media_origin ++ "\"") == null) {
+        _ = try project.run(config, publr, folder, &.{ "--as-admin", "plugin", "add", "--file", kept.module });
+        _ = try project.run(config, publr, folder, &.{ "--as-admin", "plugin", "enable", "--names", media_origin });
+    }
+
+    _ = try project.run(config, publr, folder, &.{ "--as-admin", media_origin, "set", "--origin", kept.origin });
+}
+
+/// The first `hash` a plugin's answer names: the module it runs.
+fn hash_in(value: std.json.Value) ?[]const u8 {
+    switch (value) {
+        .object => |object| {
+            if (object.get("hash")) |found| {
+                if (found == .string and found.string.len > 0) {
+                    return found.string;
+                }
+            }
+
+            var each = object.iterator();
+
+            while (each.next()) |entry| {
+                if (hash_in(entry.value_ptr.*)) |found| {
+                    return found;
+                }
+            }
+
+            return null;
+        },
+        .array => |array| {
+            for (array.items) |item| {
+                if (hash_in(item)) |found| {
+                    return found;
+                }
+            }
+
+            return null;
+        },
+        else => return null,
+    }
+}
+
 /// Whether the copy's media addresses start at `address`: its first media file's, asked of its
 /// Publr; a site with no media files cannot tell, and counts.
 fn media_based(config: *const Config, publr: []const u8, folder: []const u8, address: []const u8) bool {

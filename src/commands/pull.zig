@@ -206,11 +206,22 @@ pub fn run(
         return serving;
     }
 
+    // The site comes down in place of the folder: its own media origin is put back after.
+    const kept = if (linked.link.media) null else try site_data.keep_media_origin(config, linked.publr, linked.folder);
+    defer if (kept) |origin| origin.forget(config);
+
     const brought = try bring_down(config, linked, out, .replace) orelse return 1;
 
     linked.link.pulled = brought.latest_change;
     linked.link.pushed = "";
     linked.link.since = 0;
+
+    // Its media origin, given back, is the folder's own as at its clone: in its base too.
+    if (kept) |origin| {
+        try site_data.give_media_origin(config, linked.publr, linked.folder, origin);
+        linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder);
+    }
+
     try forget_sent(config, linked.folder);
     try links.write_clone(config, linked.folder, linked.link);
     try out.print("Pulled {s}: {d} KiB came down\n", .{ linked.link.site, brought.bytes / 1024 });
@@ -594,8 +605,17 @@ fn merge_down(config: *const Config, linked: *Linked, out: *std.Io.Writer) !u8 {
         return serving;
     }
 
+    const kept = if (linked.link.media) null else try site_data.keep_media_origin(config, linked.publr, linked.folder);
+    defer if (kept) |origin| origin.forget(config);
+
     const brought = try bring_down(config, linked.*, out, .merge) orelse return 1;
     const pulled = try std.fs.path.join(config.arena, &.{ linked.folder, pulled_dir });
+
+    // The folder's media origin is its own, not a change the site made: the site as pulled
+    // holds it too, so the merge keeps it, and so does the base the merge leaves.
+    if (kept) |origin| {
+        try site_data.give_media_origin(config, linked.publr, pulled, origin);
+    }
     const words = [_][]const u8{ "--as-admin", "merge", "pull" };
     const text = core.project.run(config, linked.publr, linked.folder, &words) catch |err| {
         std.Io.Dir.cwd().deleteTree(config.io, pulled) catch |removing| {
