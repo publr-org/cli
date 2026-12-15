@@ -251,6 +251,30 @@ fn safe_key(key: []const u8) bool {
     return key.len > 0 and key[0] != '/' and std.mem.indexOf(u8, key, "..") == null;
 }
 
+/// The folder as it is now made its base, the state it matches the site in: for a folder that
+/// holds no work of its own. Answers the folder's newest write, where its own work starts.
+pub fn base_from_folder(config: *const Config, publr: []const u8, folder: []const u8) !i64 {
+    std.debug.assert(folder.len > 0);
+
+    const base = try std.fs.path.join(config.arena, &.{ folder, base_dir });
+    const exported = try scratch_beside(config, folder, "base");
+    defer std.Io.Dir.cwd().deleteTree(config.io, exported) catch |err| {
+        std.log.warn("removing {s}: {t}", .{ exported, err });
+    };
+
+    try export_to(config, publr, folder, exported, .{
+        .clone = true,
+        .media = false,
+    });
+    try std.Io.Dir.cwd().deleteTree(config.io, base);
+    try import_from(config, publr, base, exported, .{
+        .media = false,
+    });
+    try keep_only_database(config.io, config.arena, base);
+
+    return (try state(config, publr, folder, null)).latest_write;
+}
+
 /// Everything in a base's data folder but its database: media stays once, in the site.
 pub fn keep_only_database(io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
     std.debug.assert(base.len > 0);

@@ -230,6 +230,7 @@ pub fn run(
     // Publr without `media.base`, the marketplace out of reach).
     if (!media) {
         if (site_data.media_from(config, publr, folder, site.address)) {
+            try base_with_media_origin(config, publr, folder);
             try said.print("Media loads from {s}: none came down.\n", .{site.address});
         } else {
             const written = try site_data.write_placeholders(config, publr, folder);
@@ -239,6 +240,18 @@ pub fn run(
     }
 
     return code;
+}
+
+/// `media_origin`, set up in the copy after its base came down, is the copy's own, never its
+/// work: the base is made again from the copy, which holds nothing else of its own yet, so a
+/// push leaves the plugin out and never installs it on the site.
+fn base_with_media_origin(config: *Config, publr: []const u8, folder: []const u8) !void {
+    std.debug.assert(folder.len > 0);
+
+    var link = try links.read_clone(config, folder, publr) orelse return;
+
+    link.since = try site_data.base_from_folder(config, publr, folder);
+    try links.write_clone(config, folder, link);
 }
 
 /// The clone stopped: the page says why a moment before its server goes, and the folder

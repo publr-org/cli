@@ -231,22 +231,7 @@ pub fn ensure_base(config: *const Config, linked: *Linked) !void {
         return;
     } else |_| {}
 
-    const exported = try site_data.scratch_beside(config, linked.folder, "base");
-    defer std.Io.Dir.cwd().deleteTree(config.io, exported) catch |err| {
-        std.log.warn("removing {s}: {t}", .{ exported, err });
-    };
-
-    try site_data.export_to(config, linked.publr, linked.folder, exported, .{
-        .clone = true,
-        .media = false,
-    });
-    try std.Io.Dir.cwd().deleteTree(config.io, base);
-    try site_data.import_from(config, linked.publr, base, exported, .{
-        .media = false,
-    });
-    try site_data.keep_only_database(config.io, config.arena, base);
-
-    linked.link.since = (try site_data.state(config, linked.publr, linked.folder, null)).latest_write;
+    linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder);
     linked.link.pulled = 0;
     linked.link.pushed = "";
     try forget_sent(config, linked.folder);
