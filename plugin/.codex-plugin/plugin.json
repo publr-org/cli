@@ -1,6 +1,6 @@
 {
   "name": "build-on-publr",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Build sites and apps on Publr: installs the publr command when missing and hands over to the skill and guide it carries",
   "skills": "./skills/",
   "interface": {
