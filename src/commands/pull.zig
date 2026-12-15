@@ -172,6 +172,7 @@ pub fn run(
     }
 
     try ensure_base(config, &linked);
+    try take_merged_as_base(config, &linked);
     try follow_release(config, &linked);
 
     const where = try where_of(config, linked) orelse return 1;
@@ -210,6 +211,7 @@ pub fn run(
     linked.link.pulled = brought.latest_change;
     linked.link.pushed = "";
     linked.link.since = 0;
+    try forget_sent(config, linked.folder);
     try links.write_clone(config, linked.folder, linked.link);
     try out.print("Pulled {s}: {d} KiB came down\n", .{ linked.link.site, brought.bytes / 1024 });
 
@@ -247,7 +249,17 @@ pub fn ensure_base(config: *const Config, linked: *Linked) !void {
     linked.link.since = (try site_data.state(config, linked.publr, linked.folder, null)).latest_write;
     linked.link.pulled = 0;
     linked.link.pushed = "";
+    try forget_sent(config, linked.folder);
     try links.write_clone(config, linked.folder, linked.link);
+}
+
+/// What the folder last pushed, no longer kept: the folder has a base of its own since.
+fn forget_sent(config: *const Config, folder: []const u8) !void {
+    std.debug.assert(folder.len > 0);
+
+    const sent = try std.fs.path.join(config.arena, &.{ folder, site_data.sent_dir });
+
+    try std.Io.Dir.cwd().deleteTree(config.io, sent);
 }
 
 /// The folder pinned to the release the site runs now, when the site moved to a newer one: the
@@ -286,7 +298,7 @@ fn where_of(config: *const Config, linked: Linked) !?Where {
     const pushed = own.len > 0 and !unsent;
     const review = if (pushed) try review_of(config, linked.site, linked.link.branch) else null;
     const settle = try settling_page(config, linked.folder);
-    const waiting = review != null and !try merged(config, linked.site, linked.link.branch, linked.link.pulled);
+    const waiting = review != null and !try merged(config, linked.site, linked.link.branch, after_of(linked.link));
 
     return .{
         .changes = own.len > 0,
@@ -364,9 +376,63 @@ fn review_of(config: *const Config, site: credentials.Site, branch: []const u8) 
     return null;
 }
 
-/// Whether the site merged `branch` since its change `after`: its activity log says so
-/// (`merge.accept`), as a merged branch is kept for its history.
+/// Once the site merged the branch the folder last pushed, what was pushed is where the folder
+/// and the site agree: it becomes the base, so the next push and pull carry only what was made
+/// since. Without it, a file changed in two pushes reads as changed on both sides.
+pub fn take_merged_as_base(config: *const Config, linked: *Linked) !void {
+    std.debug.assert(linked.folder.len > 0);
+
+    if (linked.link.pushed.len == 0) {
+        return;
+    }
+
+    const cwd = std.Io.Dir.cwd();
+    const sent = try std.fs.path.join(config.arena, &.{ linked.folder, site_data.sent_dir });
+
+    cwd.access(config.io, sent, .{}) catch |err| switch (err) {
+        // Pushed before the command kept what it sent: the base stays as it was.
+        error.FileNotFound => return,
+        else => return err,
+    };
+
+    const entry = try merged_entry(config, linked.site, linked.link.branch, after_of(linked.link)) orelse return;
+    const base = try std.fs.path.join(config.arena, &.{ linked.folder, site_data.base_dir });
+
+    try cwd.deleteTree(config.io, base);
+    try cwd.rename(sent, cwd, base, config.io);
+
+    linked.link.since = written_of(linked.link.pushed);
+    linked.link.pushed = "";
+    linked.link.taken = entry;
+    try links.write_clone(config, linked.folder, linked.link);
+}
+
+/// The folder's newest write a mark names (`changes.mark`: `<written>-<digest>`).
+fn written_of(mark: []const u8) i64 {
+    std.debug.assert(mark.len > 0);
+
+    const end = std.mem.indexOfScalar(u8, mark, '-') orelse return 0;
+
+    // Dropped error: a mark with no number names no write; the folder's own are all work.
+    return std.fmt.parseInt(i64, mark[0..end], 10) catch 0;
+}
+
+/// The site's change after which a merge of the folder's branch is news: the folder's last
+/// pull, or a merge already taken as its base, whichever came later.
+fn after_of(link: links.Clone) i64 {
+    std.debug.assert(link.pulled >= 0 and link.taken >= 0);
+
+    return @max(link.pulled, link.taken);
+}
+
+/// Whether the site merged `branch` since its change `after`.
 fn merged(config: *const Config, site: credentials.Site, branch: []const u8, after: i64) !bool {
+    return try merged_entry(config, site, branch, after) != null;
+}
+
+/// The site's activity entry that merged `branch` since its change `after`, null for none:
+/// its activity log says so (`merge.accept`), as a merged branch is kept for its history.
+fn merged_entry(config: *const Config, site: credentials.Site, branch: []const u8, after: i64) !?i64 {
     const arena = config.arena;
     const reply = try core.remote.post(config.io, arena, .{
         .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ site.address, activity_path }),
@@ -389,6 +455,7 @@ fn merged(config: *const Config, site: credentials.Site, branch: []const u8, aft
         entries: []const Entry,
     };
     const listed = try api.result(Listed, arena, reply.body);
+    var newest: ?i64 = null;
 
     for (listed.entries) |entry| {
         if (entry.id <= after) {
@@ -398,11 +465,11 @@ fn merged(config: *const Config, site: credentials.Site, branch: []const u8, aft
         const accepted = entry.input orelse continue;
 
         if (std.mem.eql(u8, accepted.branch, branch)) {
-            return true;
+            newest = @max(newest orelse entry.id, entry.id);
         }
     }
 
-    return false;
+    return newest;
 }
 
 const Brought = struct {
@@ -773,4 +840,23 @@ test "where a folder is reads as Desktop reads it" {
 
     try std.testing.expect(std.mem.indexOf(u8, text, "\"waiting\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"unsent\":false") != null);
+}
+
+test "a merge counts once: the push sent again under the same name waits for a later one" {
+    const taken: links.Clone = .{
+        .site = "https://shop.publr.app",
+        .branch = "work-abc234",
+        .pulled = 230,
+        .taken = 241,
+    };
+    const fresh: links.Clone = .{
+        .site = "https://shop.publr.app",
+        .branch = "work-abc234",
+        .pulled = 230,
+    };
+
+    try std.testing.expectEqual(241, after_of(taken));
+    try std.testing.expectEqual(230, after_of(fresh));
+    try std.testing.expectEqual(9, written_of("9-579386e93a81efc7"));
+    try std.testing.expectEqual(0, written_of("nonsense"));
 }

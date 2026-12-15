@@ -77,6 +77,7 @@ pub fn run(
     }
 
     try pulling.ensure_base(config, &linked);
+    try pulling.take_merged_as_base(config, &linked);
 
     if (try prepared.ahead(config, linked)) |to| {
         return send_prepared(config, out, linked, to);
@@ -128,6 +129,8 @@ pub fn run(
         try std.fmt.allocPrint(arena, "{s}{s}", .{ linked.site.address, pushed.review })
     else
         pushed.review;
+
+    try keep_sent(config, linked, try std.fs.path.join(arena, &.{ dir, "site" }));
 
     linked.link.branch = pushed.name;
     linked.link.pushed = sent;
@@ -255,4 +258,18 @@ fn takes_branches(config: *const Config, linked: pulling.Linked) !bool {
     std.debug.assert(@backingInt(reply.status) > 0);
 
     return reply.status != .not_found;
+}
+
+/// What went up kept beside the base, as a base is (`pulling.take_merged_as_base` makes it
+/// the base once the site merges it): `exported`, the folder as `pack_part` exported it.
+fn keep_sent(config: *const Config, linked: pulling.Linked, exported: []const u8) !void {
+    std.debug.assert(exported.len > 0);
+
+    const sent = try std.fs.path.join(config.arena, &.{ linked.folder, site_data.sent_dir });
+
+    try std.Io.Dir.cwd().deleteTree(config.io, sent);
+    try site_data.import_from(config, linked.publr, sent, exported, .{
+        .media = false,
+    });
+    try site_data.keep_only_database(config.io, config.arena, sent);
 }

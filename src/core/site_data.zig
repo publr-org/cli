@@ -14,6 +14,9 @@ pub const database = "data/publr.db";
 pub const base_dir = ".publr/base";
 /// The site as pulled, waiting to merge into a folder's work not yet sent.
 pub const pulled_dir = ".publr/pulled";
+/// What the folder last pushed, kept as a base: once the site merges it, it is the base of
+/// the next push and pull.
+pub const sent_dir = ".publr/sent";
 pub const placeholders_list = ".publr/placeholders";
 const state_bytes_max: u32 = 256 << 20;
 const list_bytes_max: u32 = 64 << 20;
@@ -272,16 +275,17 @@ pub fn keep_only_database(io: std.Io, arena: std.mem.Allocator, base: []const u8
     }
 }
 
-/// `folder`, its base and the site pulled beside it pinned to `version`: the pin is this
-/// computer's, so all carry it alike and it never reads as the folder's own work. A folder
-/// the site gave no `publr.zon` gets one holding only the pin.
+/// `folder`, its base, the site pulled beside it and what it last pushed pinned to `version`:
+/// the pin is this computer's, so all carry it alike and it never reads as the folder's own
+/// work. A folder the site gave no `publr.zon` gets one holding only the pin.
 pub fn pin(config: *const Config, folder: []const u8, version: []const u8) !void {
     std.debug.assert(version.len > 0);
 
     const base = try std.fs.path.join(config.arena, &.{ folder, base_dir });
     const pulled = try std.fs.path.join(config.arena, &.{ folder, pulled_dir });
+    const sent = try std.fs.path.join(config.arena, &.{ folder, sent_dir });
 
-    for ([_][]const u8{ folder, base, pulled }) |each| {
+    for ([_][]const u8{ folder, base, pulled, sent }) |each| {
         const exists = blk: {
             std.Io.Dir.cwd().access(config.io, each, .{}) catch break :blk false;
             break :blk true;
