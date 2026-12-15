@@ -51,6 +51,10 @@ const Options = struct {
     /// A token from the site's trusted issuer (a Publr Cloud dashboard), redeemed for a
     /// device's token at once (`device.redeem`).
     sign_on: ?[]const u8 = null,
+    /// The site owner's Google client, for a site behind a Google proxy: a Desktop app
+    /// client in the proxy's Google project. Kept with the sign-in; needed once.
+    google_client: ?[]const u8 = null,
+    google_secret: ?[]const u8 = null,
 };
 
 pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8) !u8 {
@@ -61,6 +65,7 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8
         std.debug.print(
             "usage: publr login <address> [--name <name>] [--scope read|write|production|publish] " ++
                 "[--no-browser] [--claim <code>] [--sign-on <token>]\n" ++
+                "             [--google-client <id> --google-secret <secret>]\n" ++
                 "       publr logout [<address>]\n" ++
                 "       publr whoami [<address>]\n",
             .{},
@@ -93,7 +98,8 @@ fn parse(args: []const []const u8) ?Options {
     while (index < args.len) : (index += 1) {
         const arg = args[index];
         const valued = std.mem.eql(u8, arg, "--name") or std.mem.eql(u8, arg, "--scope") or
-            std.mem.eql(u8, arg, "--claim") or std.mem.eql(u8, arg, "--sign-on");
+            std.mem.eql(u8, arg, "--claim") or std.mem.eql(u8, arg, "--sign-on") or
+            std.mem.eql(u8, arg, "--google-client") or std.mem.eql(u8, arg, "--google-secret");
 
         if (valued and index + 1 == args.len) {
             return null;
@@ -111,6 +117,12 @@ fn parse(args: []const []const u8) ?Options {
         } else if (std.mem.eql(u8, arg, "--sign-on")) {
             index += 1;
             options.sign_on = args[index];
+        } else if (std.mem.eql(u8, arg, "--google-client")) {
+            index += 1;
+            options.google_client = args[index];
+        } else if (std.mem.eql(u8, arg, "--google-secret")) {
+            index += 1;
+            options.google_secret = args[index];
         } else if (std.mem.eql(u8, arg, "--no-browser")) {
             options.browser = false;
         } else if (std.mem.startsWith(u8, arg, "-") or options.address != null) {
@@ -118,6 +130,10 @@ fn parse(args: []const []const u8) ?Options {
         } else {
             options.address = arg;
         }
+    }
+
+    if ((options.google_client == null) != (options.google_secret == null)) {
+        return null;
     }
 
     return options;
@@ -141,7 +157,12 @@ fn login(init: std.process.Init, out: *std.Io.Writer, options: Options) !u8 {
         return usage("--scope is read, write, production or publish");
     }
 
-    if (!try through_proxy(init, out, address)) {
+    const google_client: ?google.Client = if (options.google_client) |id| .{
+        .id = id,
+        .secret = options.google_secret.?,
+    } else null;
+
+    if (!try through_proxy(init, out, address, google_client)) {
         return 1;
     }
 
@@ -170,9 +191,15 @@ fn login(init: std.process.Init, out: *std.Io.Writer, options: Options) !u8 {
 }
 
 /// Signed in to the proxy in front of the site, when there is one: Google's sign-in in the
-/// browser unless a sign-in kept here still works. False, having said why, when the site is
-/// behind a sign-in the command cannot go through.
-pub fn through_proxy(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8) !bool {
+/// browser, through the owner's client (`client`, else the one kept with the site's gate),
+/// unless a sign-in kept here still works and no client was given. False, having said why,
+/// when the site is behind a sign-in the command cannot go through, or no client is known.
+pub fn through_proxy(
+    init: std.process.Init,
+    out: ?*std.Io.Writer,
+    address: []const u8,
+    client: ?google.Client,
+) !bool {
     std.debug.assert(address.len > 0);
 
     const arena = init.arena.allocator();
@@ -188,16 +215,42 @@ pub fn through_proxy(init: std.process.Init, out: ?*std.Io.Writer, address: []co
         .google => {},
     }
 
-    const kept = gate.bearer(gate.where_of(init), address) catch |err| switch (err) {
+    const where = gate.where_of(init);
+
+    if (client) |given| {
+        try google.sign_in(init, out, address, given);
+        return true;
+    }
+
+    const kept = gate.bearer(where, address) catch |err| switch (err) {
         error.Refused => null,
         else => return err,
     };
 
-    if (kept == null) {
-        try google.sign_in(init, out, address);
+    if (kept != null) {
+        return true;
     }
 
-    return true;
+    const known = try gate.find(where, address);
+
+    if (known) |found| {
+        if (found.client_id.len > 0 and found.client_secret.len > 0) {
+            try google.sign_in(init, out, address, .{
+                .id = found.client_id,
+                .secret = found.client_secret,
+            });
+            return true;
+        }
+    }
+
+    std.debug.print("publr: {s} is behind Google's sign-in: sign in once with its owner's " ++
+        "Google client (a Desktop app client in the proxy's Google project, allowed at the " ++
+        "proxy):\n  publr login {s} --google-client <id> --google-secret <secret>\n", .{
+        address,
+        address,
+    });
+
+    return false;
 }
 
 /// The token a request its person approved (or a code offered from the admin) gives; null,

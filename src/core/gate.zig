@@ -37,6 +37,10 @@ pub const Gate = struct {
     address: []const u8,
     /// Who the proxy asks: `google`.
     kind: []const u8 = "google",
+    /// The site owner's Google client the sign-in went through; renewals go through it too.
+    /// Without one, the gate is not used and the person signs in again.
+    client_id: []const u8 = "",
+    client_secret: []const u8 = "",
     refresh_token: []const u8,
     id_token: []const u8,
     /// When the ID token runs out, in seconds since 1970.
@@ -113,6 +117,11 @@ pub fn bearer(where: Where, address: []const u8) !?[]const u8 {
     std.debug.assert(renew_early_s > 0);
 
     const gate = try find(where, address) orelse return null;
+
+    if (gate.client_id.len == 0 or gate.client_secret.len == 0) {
+        return null;
+    }
+
     const now_ms = std.Io.Timestamp.now(where.io, .real).toMilliseconds();
     const now_s = @divTrunc(now_ms, std.time.ms_per_s);
 
@@ -121,7 +130,10 @@ pub fn bearer(where: Where, address: []const u8) !?[]const u8 {
     }
 
     const google = @import("google.zig");
-    const renewed = try google.renewed(where.io, where.arena, gate.refresh_token);
+    const renewed = try google.renewed(where.io, where.arena, .{
+        .id = gate.client_id,
+        .secret = gate.client_secret,
+    }, gate.refresh_token);
     var kept = gate;
 
     kept.id_token = renewed.id_token;

@@ -1,16 +1,20 @@
 //! Signing in to Google for a site behind a Google proxy (`gate.zig`): OAuth with PKCE in the
-//! browser, back through a one-off listener on 127.0.0.1 as `cloud login` does, with Publr's
-//! own Google client of the Desktop app kind. Google treats a Desktop client's secret as
-//! public: it ships in every copy of the command. The proxy takes ID tokens issued to it.
+//! browser, back through a one-off listener on 127.0.0.1 as `cloud login` does. The client is
+//! the site owner's: a Desktop app client in the proxy's Google project, allowed at the proxy,
+//! given once to `publr login --google-client` and kept with the gate. The command carries none.
 const std = @import("std");
 const cloud_login = @import("cloud_login.zig");
 const gate = @import("gate.zig");
 const login = @import("login.zig");
 
-pub const client_id = "";
-pub const client_secret = "";
 const authorize_url = "https://accounts.google.com/o/oauth2/v2/auth";
 const token_url = "https://oauth2.googleapis.com/token";
+
+/// A Desktop app client of the site owner's Google project.
+pub const Client = struct {
+    id: []const u8,
+    secret: []const u8,
+};
 
 pub const Renewed = struct {
     id_token: []const u8,
@@ -26,9 +30,15 @@ const Answer = struct {
 /// The browser opened on Google's sign-in; the gate for `address` kept once it comes back.
 /// `out`, when given, is told where the sign-in is (`publr mcp` keeps its output for its
 /// client and passes none).
-pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8) !void {
+pub fn sign_in(
+    init: std.process.Init,
+    out: ?*std.Io.Writer,
+    address: []const u8,
+    client: Client,
+) !void {
     std.debug.assert(address.len > 0);
-    std.debug.assert(client_id.len > 0);
+    std.debug.assert(client.id.len > 0);
+    std.debug.assert(client.secret.len > 0);
 
     const arena = init.arena.allocator();
     const encoder = std.base64.url_safe_no_pad.Encoder;
@@ -63,7 +73,7 @@ pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8
         "&redirect_uri={f}&scope=openid%20email&access_type=offline&prompt=consent" ++
         "&code_challenge={s}&code_challenge_method=S256&state={s}", .{
         authorize_url,
-        client_id,
+        client.id,
         escaped_back,
         challenge,
         state,
@@ -81,8 +91,8 @@ pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8
         "&code_verifier={s}&client_id={s}&client_secret={s}&redirect_uri={f}", .{
         code,
         verifier,
-        client_id,
-        client_secret,
+        client.id,
+        client.secret,
         escaped_back,
     });
     const answer = try exchanged(init.io, arena, form);
@@ -95,6 +105,8 @@ pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8
 
     try gate.put(gate.where_of(init), .{
         .address = address,
+        .client_id = client.id,
+        .client_secret = client.secret,
         .refresh_token = answer.refresh_token,
         .id_token = answer.id_token,
         .expires_s = @divTrunc(now_ms, std.time.ms_per_s) + answer.expires_in,
@@ -103,15 +115,21 @@ pub fn sign_in(init: std.process.Init, out: ?*std.Io.Writer, address: []const u8
 
 /// A new ID token for a kept refresh token; `Refused` when Google no longer takes it (the
 /// person signed out, or was removed).
-pub fn renewed(io: std.Io, arena: std.mem.Allocator, refresh_token: []const u8) !Renewed {
+pub fn renewed(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    client: Client,
+    refresh_token: []const u8,
+) !Renewed {
     std.debug.assert(refresh_token.len > 0);
-    std.debug.assert(client_secret.len > 0);
+    std.debug.assert(client.id.len > 0);
+    std.debug.assert(client.secret.len > 0);
 
     const escaped = std.fmt.alt(std.Uri.Component{
         .raw = refresh_token,
     }, .formatEscaped);
     const form = try std.fmt.allocPrint(arena, "grant_type=refresh_token&refresh_token={f}" ++
-        "&client_id={s}&client_secret={s}", .{ escaped, client_id, client_secret });
+        "&client_id={s}&client_secret={s}", .{ escaped, client.id, client.secret });
     const answer = try exchanged(io, arena, form);
 
     if (answer.id_token.len == 0 or answer.expires_in <= 0) {

@@ -84,7 +84,7 @@ pub const SignIn = struct {
 
         const arena = init.arena.allocator();
 
-        if (!try login.through_proxy(init, null, address)) {
+        if (!try login.through_proxy(init, null, address, null)) {
             return error.Refused;
         }
 
