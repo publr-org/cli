@@ -128,6 +128,7 @@ fn check(
     if (!report.ok) {
         try stopped(out, site, report);
         try site_check.write_pages(out, report);
+        try site_check.write_report(config, out, report);
         return false;
     }
 
@@ -149,6 +150,7 @@ fn check(
     });
     try site_check.write_pages(out, report);
     try site_check.write_leaving(out, report);
+    try site_check.write_report(config, out, report);
 
     return true;
 }

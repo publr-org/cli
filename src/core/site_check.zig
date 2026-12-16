@@ -4,6 +4,7 @@
 //! here, then tried with it. The same check Publr's own updater and Cloud make.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const config_module = @import("config.zig");
 const sites_module = @import("sites.zig");
 const site_data = @import("site_data.zig");
@@ -18,7 +19,7 @@ const said_bytes_max: u32 = 8 << 20;
 const last_without = "0.10.99";
 const work_dir = ".publr/upgrade";
 
-pub const Kind = enum { database, plugin, app, page, opening };
+pub const Kind = enum { database, plugin, app, page, opening, @"test" };
 
 pub const Problem = struct {
     kind: Kind,
@@ -51,6 +52,18 @@ pub const Pages = struct {
     report: []const u8 = "",
 };
 
+/// The site's own tests run on a copy on each release.
+pub const Tests = struct {
+    passed: u32 = 0,
+    /// Pass on the release the site runs, fail on the new one: each stops the move.
+    failing: u32 = 0,
+    /// Fail on both: broken already.
+    broken: u32 = 0,
+    fixed: u32 = 0,
+    /// Why they did not run: no browser where the check ran.
+    not_run: []const u8 = "",
+};
+
 pub const Report = struct {
     publr: []const u8,
     ok: bool,
@@ -64,7 +77,12 @@ pub const Report = struct {
     leaving: []const Leaving = &.{},
     /// Its pages on both releases, when they were looked at.
     pages: ?Pages = null,
+    /// The site's own tests on both releases, when it has some.
+    tests: ?Tests = null,
     prompt: []const u8 = "",
+    /// With `report`: the page with what each check found, and the pages when they were
+    /// looked at.
+    report: []const u8 = "",
 
     /// Whether the site still opens with every problem found: its owner may move all the same.
     pub fn passable(report: Report) bool {
@@ -293,6 +311,25 @@ pub fn write(out: *std.Io.Writer, report: Report) !void {
 
 /// How the site's pages look on the release it would move to, when they were looked at.
 pub fn write_pages(out: *std.Io.Writer, report: Report) !void {
+    if (report.tests) |tests| written: {
+        if (tests.not_run.len > 0) {
+            try out.print("  its tests: not run, {s}\n", .{tests.not_run});
+            break :written;
+        }
+
+        try out.print("  its tests: {d} pass on both", .{tests.passed});
+
+        if (tests.failing > 0) {
+            try out.print(", {d} fail only on the new release", .{tests.failing});
+        }
+
+        if (tests.broken > 0) {
+            try out.print(", {d} fail on both", .{tests.broken});
+        }
+
+        try out.writeByte('\n');
+    }
+
     const pages = report.pages orelse return;
 
     try out.print("  its pages: {d} the same, {d} changed, {d} broken", .{
@@ -306,10 +343,50 @@ pub fn write_pages(out: *std.Io.Writer, report: Report) !void {
     }
 
     try out.writeByte('\n');
+}
 
-    if (pages.report.len > 0) {
-        try out.print("  both pictures of each: {s}\n", .{pages.report});
+/// The page of `report`, printed and opened in the person's browser: what each check found,
+/// and both pictures of every page when they were looked at.
+pub fn write_report(config: *const Config, out: *std.Io.Writer, report: Report) !void {
+    // An earlier release wrote only the pages' page, under `pages`.
+    const page = if (report.report.len > 0)
+        report.report
+    else if (report.pages) |pages| pages.report else "";
+
+    if (page.len == 0) {
+        return;
     }
+
+    try out.print("  what each check found, in your browser: {s}\n", .{page});
+    try out.flush();
+    show(config, page);
+}
+
+/// `page` in the person's browser; nothing where there is no screen, or with
+/// `PUBLR_NO_BROWSER`.
+fn show(config: *const Config, page: []const u8) void {
+    std.debug.assert(page.len > 0);
+
+    if (config.environ.get("PUBLR_NO_BROWSER") != null) {
+        return;
+    }
+
+    const screen = config.environ.get("DISPLAY") != null or
+        config.environ.get("WAYLAND_DISPLAY") != null;
+    const opener = switch (builtin.os.tag) {
+        .macos => "open",
+        .linux => if (screen) "xdg-open" else return,
+        else => return,
+    };
+    var child = std.process.spawn(config.io, .{
+        .argv = &.{ opener, page },
+        .stdout = .ignore,
+        .stderr = .ignore,
+        // Dropped error: the page's path was printed; opening it is a convenience.
+    }) catch return;
+
+    // Dropped error: the same.
+    _ = child.wait(config.io) catch return;
 }
 
 /// What works on it and a later release will not have, with what to write instead.

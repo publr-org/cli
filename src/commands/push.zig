@@ -18,6 +18,8 @@ const push_route = "/api/branches/push";
 const list_route = "/api/branch.list";
 const push_dir = ".publr/push";
 const upload_piece_bytes: u32 = 256 << 10;
+/// What `publr test` keeps of its last run in the folder.
+const last_run = "test-results/last.json";
 
 /// A running server on another Publr than the folder's started again on the folder's.
 fn serving_current(config: *const Config, linked: pulling.Linked) !void {
@@ -110,11 +112,18 @@ pub fn run(
     const packed_site = try pack_part(config, linked.publr, linked.folder, dir, "site", true);
     const packed_base = try pack_part(config, linked.publr, base, dir, "base", false);
 
-    if (try send_part(config, out, linked, "base", packed_base) == null) {
+    if (try send_part(config, out, linked, linked.link.branch, "base", packed_base) == null) {
         return 1;
     }
 
-    const answer = try send_part(config, out, linked, "site", packed_site) orelse return 1;
+    const answer = try send_part(
+        config,
+        out,
+        linked,
+        linked.link.branch,
+        "site",
+        packed_site,
+    ) orelse return 1;
     const Pushed = struct {
         name: []const u8,
         address: []const u8 = "",
@@ -141,8 +150,38 @@ pub fn run(
         pushed.address,
         review,
     });
+    try send_tests(config, out, linked, pushed.name);
 
     return 0;
+}
+
+/// The folder's last `publr test` run, sent beside the branch: its review shows it as run on
+/// this computer. A Publr from before refuses it; the branch is pushed all the same.
+fn send_tests(
+    config: *const Config,
+    out: *std.Io.Writer,
+    linked: pulling.Linked,
+    name: []const u8,
+) !void {
+    std.debug.assert(name.len > 0);
+
+    const last = try std.fs.path.join(config.arena, &.{ linked.folder, last_run });
+
+    std.Io.Dir.cwd().access(config.io, last, .{}) catch {
+        try out.writeAll("  Tests    none ran in this folder: `publr test` before pushing " ++
+            "shows its run on the review\n");
+        return;
+    };
+
+    if (try send_part(config, out, linked, name, "tests", last) == null) {
+        try out.writeAll("  Tests    not shown on the review: the site's Publr did not take " ++
+            "the run\n");
+        return;
+    }
+
+    try out.print("  Tests    the last run ({s}) is on the review, as run on this computer\n", .{
+        last_run,
+    });
 }
 
 /// From a folder ahead of its site, only once it holds the site's newest changes: the work was
@@ -209,11 +248,13 @@ fn pack_part(
     return file;
 }
 
-/// One archive uploaded; its answer, or null having said why it was refused.
+/// One file uploaded for the branch `name`; its answer, or null having said why it was
+/// refused.
 fn send_part(
     config: *const Config,
     out: *std.Io.Writer,
     linked: pulling.Linked,
+    name: []const u8,
     part: []const u8,
     path: []const u8,
 ) !?[]const u8 {
@@ -223,7 +264,7 @@ fn send_part(
         .url = try std.fmt.allocPrint(arena, "{s}{s}?name={s}&part={s}", .{
             linked.sync.address,
             push_route,
-            linked.link.branch,
+            name,
             part,
         }),
         .token = linked.site.token,

@@ -71,7 +71,9 @@ templates read at runtime, never compiled). It is never a modified core.
    do (sell, take bookings, send mail?) and, when the command says the site has no admin of
    theirs yet, the email they sign in with. Then say what the people running the site will
    see in the admin and what visitors will see, in `.publr/plan.md` (`publr new --for` starts
-   it with what was asked and the plugins that may fit). Agree it with the person you work for.
+   it with what was asked and the plugins that may fit), and the journeys people make on the
+   site from start to end, in plain words: each becomes a test. Agree both with the person
+   you work for.
 
 ## Decide where each need goes
 
@@ -150,5 +152,7 @@ say yes, `publr report --send <file>`, and give them the report id it answers.
   denied and changes nothing.
 - [ ] `publr plugin check --dir plugins/<name>` passes for every plugin.
 - [ ] The admin and the pages match what was agreed, checked in a browser.
+- [ ] Every agreed journey is a test in the site's `tests` folder and `publr test` passes;
+      what it lists as reached by no test is tested, or the person knows why not.
 - [ ] The work is in a branch, and your last message gives its review link.
 - [ ] What waits for the person (permissions, drafts to publish, a branch to merge) is listed for them.
