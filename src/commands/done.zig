@@ -118,6 +118,9 @@ pub fn run(
     const publr = try core.versions.binary_for(config, site.*);
 
     try server.start(config, site, publr);
+    // The work is done: the plugins it enabled ask their setup now, on the admin's next page
+    // or the branch's review, never while it was going on.
+    try ready(config, publr, site.*, env);
 
     var finish: Finish = .{
         .name = site.name,
@@ -155,6 +158,23 @@ pub fn run(
     try render(out, finish);
     return .{
         .printed = finish,
+    };
+}
+
+/// Tells the site, or the branch, that the session's work is done (`plugin setup_ready`): the
+/// onboarding steps of the plugins it enabled open the admin's Set up flow next. A Publr
+/// without the command (older than the flow) has nothing to ask, so its refusal is passed.
+fn ready(config: *const Config, publr: []const u8, site: Site, env: ?[]const u8) !void {
+    std.debug.assert(site.folder.len > 0);
+
+    const words: []const []const u8 = if (env) |name|
+        &.{ "--as-admin", "--env", name, "plugin", "setup_ready" }
+    else
+        &.{ "--as-admin", "plugin", "setup_ready" };
+
+    _ = core.project.run(config, publr, site.folder, words) catch |err| switch (err) {
+        error.PublrFailed => return,
+        else => |kept| return kept,
     };
 }
 
