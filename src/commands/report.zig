@@ -42,6 +42,10 @@ pub const usage =
     \\addresses example ones, passwords and places go. Taken out everywhere: secrets and
     \\tokens, emails, this computer's home folder. Never media.
     \\
+    \\The session's branch counts: `publr --env <branch> report`, or on this computer the
+    \\branch the site's address shows. Its structure, records and log are read from it, and
+    \\its apps and plugins come beside the site's.
+    \\
     \\An agent, when the person wants to report a problem or give feedback: write your notes
     \\first, honestly and briefly: what the person asked; what you did, in order; what did
     \\not work and how you got around it (commands, errors, `publr find` searches that found
@@ -117,6 +121,9 @@ pub fn run(
     var site_version: []const u8 = "";
     var site_binary: Binary = .{};
     var content_records: u32 = 0;
+    // The branch the session works on: `--env`, else on this computer the one the site's
+    // address shows (`branch create` makes it so). Reads go to it; its files come too.
+    var branch: ?[]const u8 = env;
     if (address != null or site_folder != null) {
         const publr = if (site_folder) |folder| blk: {
             const site = try core.sites.load(config, folder, folder);
@@ -128,7 +135,7 @@ pub fn run(
             site_binary = try binary_of(init, arena, binary, home);
         }
 
-        const site: Site = .{
+        var site: Site = .{
             .init = init,
             .arena = arena,
             .publr = publr,
@@ -136,6 +143,11 @@ pub fn run(
             .address = address,
             .env = env,
         };
+
+        if (branch == null and address == null) {
+            branch = session_branch(site);
+            site.env = branch;
+        }
         const reads = [_]struct { name: []const u8, about: []const u8, words: []const []const u8 }{
             .{ .name = "structure/content_types.json", .about = "content types", .words = &.{ "content_type", "list" } },
             .{ .name = "structure/taxonomies.json", .about = "taxonomies", .words = &.{ "taxonomy", "list" } },
@@ -171,8 +183,13 @@ pub fn run(
 
     // The site's own files: what an agent builds.
     var files_kept: u32 = 0;
+    var branch_files: u32 = 0;
     if (site_folder) |folder| {
-        files_kept = try add_site_files(init, arena, folder, home, &parts);
+        files_kept = try add_site_files(init, arena, folder, "site", home, &parts);
+
+        if (branch) |name| {
+            branch_files = try add_branch_files(init, arena, folder, name, home, &parts);
+        }
     }
 
     const now_ms = std.Io.Clock.real.now(init.io).toMilliseconds();
@@ -200,6 +217,7 @@ pub fn run(
             .publr = site_binary,
         },
         .site = if (address) |a| a else if (site_folder) |f| std.fs.path.basename(f) else "",
+        .branch = branch orelse "",
         .elsewhere = address != null,
     }, .{
         .whitespace = .indent_2,
@@ -224,10 +242,17 @@ pub fn run(
     try out.print("Packed, not sent: {s} ({d} KiB)\n\nIn it:\n", .{ file_path, @max(1, size / 1024) });
     for (parts.items) |part| {
         if (std.mem.startsWith(u8, part.name, "site/") or std.mem.startsWith(u8, part.name, "content/")) continue;
+        if (std.mem.startsWith(u8, part.name, "branch/")) continue;
         try out.print("  {s:<32} {s}, {d} KiB\n", .{ part.name, part.about, (part.bytes.len + 1023) / 1024 });
     }
     if (content_records > 0) try out.print("  {s:<32} each type's newest records, anonymised: {d} records\n", .{ "content/", content_records });
     if (files_kept > 0) try out.print("  {s:<32} the site's apps and plugins, {d} files\n", .{ "site/", files_kept });
+    if (branch_files > 0) try out.print("  {s:<32} the branch {s}: its apps and plugins, {d} files\n", .{
+        "branch/",
+        branch.?,
+        branch_files,
+    });
+    if (branch) |name| try out.print("  (structure, content and log read from the branch {s})\n", .{name});
     if (transcript == null) {
         try out.writeAll("  (no transcript found: pass one with --transcript <file>)\n");
     }
@@ -441,7 +466,8 @@ const Site = struct {
             return if (code == 0) answer.written() else "";
         }
 
-        const argv = try std.mem.concat(site.arena, []const u8, &.{ &.{ site.publr.?, "--as-admin" }, words });
+        const env: []const []const u8 = if (site.env) |name| &.{ "--env", name } else &.{};
+        const argv = try std.mem.concat(site.arena, []const u8, &.{ &.{site.publr.?}, env, &.{"--as-admin"}, words });
         const result = try std.process.run(site.arena, site.init.io, .{
             .argv = argv,
             .cwd = .{
@@ -454,6 +480,57 @@ const Site = struct {
         return if (core.versions.succeeded(result.term)) result.stdout else "";
     }
 };
+
+/// The branch the site's address shows on this computer (its `address` alias): the one a
+/// session made with `branch create`, where its work is. Null when the address shows the
+/// site itself, or the site cannot say.
+fn session_branch(site: Site) ?[]const u8 {
+    std.debug.assert(site.address == null);
+
+    const Listed = struct {
+        copies: []const struct {
+            name: []const u8,
+            kind: []const u8 = "",
+            aliases: []const []const u8 = &.{},
+        } = &.{},
+    };
+    const answer = site.ask(&.{ "branch", "list" });
+    // An answer that does not read names no branch: the report goes on without one.
+    const listed = std.json.parseFromSliceLeaky(Listed, site.arena, answer, .{
+        .ignore_unknown_fields = true,
+    }) catch return null;
+
+    for (listed.copies) |copy| {
+        if (!std.mem.eql(u8, copy.kind, "branch")) continue;
+
+        for (copy.aliases) |alias| {
+            if (std.mem.eql(u8, alias, "address")) return copy.name;
+        }
+    }
+
+    return null;
+}
+
+/// The branch `name`'s `publr.zon`, apps and plugins as files under `branch/<name>/`, from
+/// its folder under the site's (`data/branches/<name>`).
+fn add_branch_files(
+    init: std.process.Init,
+    arena: std.mem.Allocator,
+    folder: []const u8,
+    name: []const u8,
+    home: []const u8,
+    parts: *std.ArrayList(Part),
+) !u32 {
+    std.debug.assert(name.len > 0);
+
+    // A name with a separator would reach outside `data/branches`.
+    if (std.mem.indexOfAny(u8, name, "/\\") != null or std.mem.eql(u8, name, "..")) return 0;
+
+    const inside = try std.fs.path.join(arena, &.{ folder, "data", "branches", name });
+    const prefix = try std.fmt.allocPrint(arena, "branch/{s}", .{name});
+
+    return add_site_files(init, arena, inside, prefix, home, parts);
+}
 
 /// Each content type's newest records with their documents, anonymised by its fields, as
 /// `content/<type>.json`; `types` keeps the fields by handle. Answers how many records.
@@ -548,12 +625,13 @@ fn desktop_version(init: std.process.Init, arena: std.mem.Allocator) []const u8 
     return rest[open + 8 .. close];
 }
 
-/// The site's `publr.zon`, apps and plugins as files under `site/`: sources only, no data,
-/// builds or media.
+/// The `publr.zon`, apps and plugins in `folder` as files under `prefix` (`site`): sources
+/// only, no data, builds or media.
 fn add_site_files(
     init: std.process.Init,
     arena: std.mem.Allocator,
     folder: []const u8,
+    prefix: []const u8,
     home: []const u8,
     parts: *std.ArrayList(Part),
 ) !u32 {
@@ -567,7 +645,7 @@ fn add_site_files(
 
     if (root.readFileAlloc(init.io, "publr.zon", arena, .limited(file_bytes_max))) |zon| {
         try parts.append(arena, .{
-            .name = "site/publr.zon",
+            .name = try std.fmt.allocPrint(arena, "{s}/publr.zon", .{prefix}),
             .bytes = try redact(arena, zon, home),
             .about = "",
         });
@@ -595,7 +673,7 @@ fn add_site_files(
             const inside = try arena.dupe(u8, entry.path);
             std.mem.replaceScalar(u8, inside, std.fs.path.sep, '/');
             try parts.append(arena, .{
-                .name = try std.fmt.allocPrint(arena, "site/{s}/{s}", .{ top, inside }),
+                .name = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ prefix, top, inside }),
                 .bytes = try redact(arena, bytes, home),
                 .about = "",
             });

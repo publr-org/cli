@@ -27,6 +27,7 @@ pub const transfer = @import("core/transfer.zig");
 pub const links = @import("core/links.zig");
 pub const changes = @import("core/changes.zig");
 pub const skill = @import("core/skill.zig");
+pub const tick_list = @import("core/tick_list.zig");
 pub const compat = @import("core/compat.zig");
 pub const upgrade = @import("core/upgrade.zig");
 pub const auto_update = @import("core/auto_update.zig");

@@ -10,7 +10,10 @@
 //! name, changeable and revocable there, and the log names the tool by it.
 //!
 //! A site with no admin yet (its setup page makes one) has no one to offer it: it gets its
-//! device at a later start, once it has one.
+//! device at a later start, once it has one. A site whose Publr cannot make one (a release
+//! from before devices could be offered, or one that refuses the site's database) is skipped
+//! with nothing printed: its Publr's own errors are not this command's to show, the count
+//! says it.
 
 const std = @import("std");
 const Config = @import("config.zig").Config;
@@ -86,8 +89,18 @@ fn save_connected(config: *const Config, tools: []const []const u8) !void {
 pub const Summary = struct {
     /// Sites the device was made or kept on.
     sites: u32 = 0,
-    /// Sites it could not be made on yet (no admin, never started, or its Publr failed).
+    /// Sites it could not be made on yet (no admin, never started).
     later: u32 = 0,
+    /// Sites whose Publr could not make it: older than devices offered this way, or
+    /// refusing the site's database.
+    skipped: u32 = 0,
+};
+
+/// How one site came out of `connect`.
+const Outcome = enum {
+    made,
+    later,
+    skipped,
 };
 
 /// `tool` connected: its device on every site the command lists that has started.
@@ -120,10 +133,10 @@ pub fn connect(config: *const Config, tool: []const u8) !Summary {
             continue;
         }
 
-        if (try ensure_on(config, site, tool)) {
-            summary.sites += 1;
-        } else {
-            summary.later += 1;
+        switch (try ensure_on(config, site, tool)) {
+            .made => summary.sites += 1,
+            .later => summary.later += 1,
+            .skipped => summary.skipped += 1,
         }
     }
 
@@ -170,18 +183,20 @@ pub fn disconnect(config: *const Config, tool: []const u8) !u32 {
     return revoked;
 }
 
-/// `tool`'s device on `site`; false when it cannot be made yet.
-fn ensure_on(config: *const Config, site: Site, tool: []const u8) !bool {
+/// `tool`'s device on `site`: made (or kept), not yet (no admin, never started), or skipped
+/// because the site's Publr could not make it. Only running out of memory fails it.
+fn ensure_on(config: *const Config, site: Site, tool: []const u8) !Outcome {
     if (site.local.port == 0) {
-        return false;
+        return .later;
     }
 
-    const publr = versions.binary_for(config, site) catch return false;
-
-    return ensure_tool(config, site, publr, tool) catch |err| {
-        std.log.warn("{s}: {s}'s device: {t}", .{ site.name, tool, err });
-        return false;
+    const publr = versions.binary_for(config, site) catch return .later;
+    const made = ensure_tool(config, site, publr, tool) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return .skipped,
     };
+
+    return if (made) .made else .later;
 }
 
 /// Every connected tool's device on `site`, which runs `publr`. True when the site has them
@@ -198,7 +213,14 @@ pub fn ensure(config: *const Config, site: Site, publr: []const u8) !bool {
     var all = true;
 
     for (tools) |tool| {
-        if (!try ensure_tool(config, site, publr, tool)) {
+        // A Publr that cannot make a device (older, or refusing the database) says so in its
+        // own run; it is not repeated here.
+        const made = ensure_tool(config, site, publr, tool) catch |err| switch (err) {
+            error.PublrFailed => false,
+            else => return err,
+        };
+
+        if (!made) {
             all = false;
         }
     }
@@ -267,13 +289,13 @@ fn make(
     const Claimed = struct {
         token: []const u8,
     };
-    const offered_text = try project.run(config, publr, folder, &.{
+    const offered_text = try project.run_quiet(config, publr, folder, &.{
         "--as", admin, "device", "offer", "--scope", scope,
     });
     const offered = try std.json.parseFromSliceLeaky(Offered, config.arena, offered_text, .{
         .ignore_unknown_fields = true,
     });
-    const claimed_text = try project.run(config, publr, folder, &.{
+    const claimed_text = try project.run_quiet(config, publr, folder, &.{
         "device", "claim", "--device_code", offered.code, "--name", name,
     });
     const claimed = try std.json.parseFromSliceLeaky(Claimed, config.arena, claimed_text, .{
@@ -314,10 +336,14 @@ fn revoke(config: *const Config, site: Site, publr: []const u8, tool: []const u8
         // Revoked by its admin, who owns it. One revoked already (Settings › Devices) or gone
         // with a replaced database is not found: the file goes all the same.
         const admin = try first_admin(config, site.folder, publr) orelse return error.NoAdmin;
-        const listed = try project.run(config, publr, site.folder, &.{ "--as", admin, "device", "list" });
+        const listed = try project.run_quiet(config, publr, site.folder, &.{
+            "--as", admin, "device", "list",
+        });
 
         if (std.mem.indexOf(u8, listed, id) != null) {
-            _ = try project.run(config, publr, site.folder, &.{ "--as", admin, "device", "revoke", "--id", id });
+            _ = try project.run_quiet(config, publr, site.folder, &.{
+                "--as", admin, "device", "revoke", "--id", id,
+            });
         }
     }
 
@@ -442,7 +468,7 @@ fn id_of(token: []const u8) ?[]const u8 {
 
 /// The email of the site's first active administrator; null when it has none yet.
 fn first_admin(config: *const Config, folder: []const u8, publr: []const u8) !?[]const u8 {
-    const listed = try project.run(config, publr, folder, &.{ "--as-admin", "user", "list" });
+    const listed = try project.run_quiet(config, publr, folder, &.{ "--as-admin", "user", "list" });
     const User = struct {
         email: []const u8 = "",
         roles: []const []const u8 = &.{},

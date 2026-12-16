@@ -7,18 +7,22 @@
 # The tool pattern is run.sh's `calls` for the agent: a line it matches is one tool call.
 # Printed, one per line: `<signal>|<transcript line>|<what the agent ran or wrote>`, for
 #
-#   searched     a web search or fetch, or curl/wget to an address that is not a site here
-#                (install.sh excepted): Publr's command and guide should have been enough
+#   searched     looking for how to get or use Publr: a web search or fetch about Publr (its
+#                query or address names it), curl/wget to an address naming Publr that is
+#                not a site here (install.sh excepted), or a package lookup (`npm view`/`search`,
+#                `npx publr`, `brew search`, `pip`): Publr's command and guide should have been
+#                enough. Fetching what the site needs (photos, fonts) is not searching.
 #   repeated     a `publr` command that failed, run again and failing the same way
-#   by-hand      Publr's own files or config written by hand: a site's data/, its .publr/
-#                (but plan.md), the command's config folder
+#   by-hand      Publr's own files or config written by hand: a site's data/ (but a branch's
+#                apps/, plugins/ and publr.zon under data/branches/, which the guide says to
+#                edit), its .publr/ (but plan.md), the command's config folder
 #   as-admin     `--as-admin`, the person's flag, never an agent's
 #
 # Nothing printed: none of them. Reads Claude Code's, Codex's, Cursor's and Gemini CLI's
 # stream formats: the fields differ, the words matched are the same.
 set -eu
 
-[ $# -eq 2 ] && [ -f "$1" ] && [ -f "$2" ] || { sed -n '2,18p' "$0"; exit 2; }
+[ $# -eq 2 ] && [ -f "$1" ] && [ -f "$2" ] || { sed -n '2,22p' "$0"; exit 2; }
 
 awk -v calls="$(cat "$1")" '
 # The first "<name>": "<string>" in s, unescaped; empty when none.
@@ -48,7 +52,31 @@ function say(signal, what) {
 # A path of Publr'"'"'s own: a site'"'"'s data/ or .publr/ (but plan.md), the command'"'"'s config.
 function publrs(p) {
     if (p ~ /\.publr\/plan\.md$/) return 0
+    if (p ~ /(^|\/)data\/branches\/[^\/]+\/(apps\/|plugins\/|publr\.zon)/) return 0
     return p ~ /(^|\/)data\// || p ~ /(^|\/)\.publr\// || p ~ /\.config\/publr(\/|$)/ || p ~ /Application Support\/Publr(\/|$)/
+}
+# A site here: localhost, its names, the loopback addresses.
+function local_address(u) {
+    return u ~ /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|[A-Za-z0-9.-]*\.localhost)([:\/?#]|$)/
+}
+# Text about Publr that is not install.sh or a site here: a search query or an address.
+function about_publr(s) {
+    if (tolower(s) !~ /publr/) return 0
+    if (s ~ /^https?:\/\//) return !local_address(s) && s !~ /install\.sh/
+    return 1
+}
+# The first address in a shell command that names Publr and is not install.sh or a site
+# here; empty when none.
+function publr_address(c,    u, all) {
+    all = c
+    while (match(c, /https?:\/\/[^ "'"'"'|;&)<>]+/)) {
+        u = substr(c, RSTART, RLENGTH)
+        c = substr(c, RSTART + RLENGTH)
+        if (about_publr(u)) return u
+        # An address made from a variable, in a command naming Publr (publr.com, publr.dev...).
+        if (u ~ /\$/ && !local_address(u) && tolower(all) ~ /publr\.[a-z]/) return u
+    }
+    return ""
 }
 {
     line = $0
@@ -59,13 +87,17 @@ function publrs(p) {
         id = id_of(line)
         if (command ~ /publr/ && id != "") ran[id] = command
 
-        # Searched: a web tool, or the shell fetching an address that is not a site here.
+        # Searched: a web tool about Publr, the shell fetching an address naming Publr that is
+        # not a site here, or a package manager asked for Publr.
         if (low ~ /"(name|tool_name|type)": *"(websearch|webfetch|web_search|google_web_search|web_fetch)"/ ||
             low ~ /(websearchtoolcall|webfetchtoolcall)/) {
             q = field(line, "query"); if (q == "") q = field(line, "url"); if (q == "") q = field(line, "prompt")
-            say("searched", q != "" ? q : "a web search")
-        } else if (command ~ /(curl|wget)[^|;&]*https?:\/\// && command !~ /install\.sh/ &&
-            command !~ /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|[a-z0-9.-]*\.localhost)([:\/ ]|$)/) {
+            # Codex names its search only when it ends: judged on its item.completed line.
+            if (q == "" && id != "") searching[id] = 1
+            else if (q == "" || about_publr(q)) say("searched", q != "" ? q : "a web search")
+        } else if (command ~ /(curl|wget)/ && (u = publr_address(command)) != "") {
+            say("searched", u " in: " command)
+        } else if (command ~ /(npm +(view|search|info|show)|npx( +-[^ ]+)* +publr|brew +(search|info)|pip3? +(index|search|download|install))[^|;&]*publr/) {
             say("searched", command)
         }
 
@@ -79,10 +111,18 @@ function publrs(p) {
         } else if (command ~ /sqlite3[^|;&]*publr\.db/) {
             say("by-hand", command)
         } else if (command ~ /(>|tee |sed -i|rm |mv |cp )[^|;&]*((^|[ \/])data\/|\.publr\/|\.config\/publr|Application Support\/Publr)/ &&
-            command !~ /\.publr\/plan\.md/) {
+            command !~ /\.publr\/plan\.md/ &&
+            command !~ /data\/branches\/[^\/ ]+\/(apps|plugins)\//) {
             say("by-hand", command)
         }
         next
+    }
+
+    # A Codex web search ending: its query is known now.
+    if ((id = id_of(line)) in searching) {
+        delete searching[id]
+        q = field(line, "query")
+        if (q == "" || about_publr(q)) say("searched", q != "" ? q : "a web search")
     }
 
     # A result: failed when it says so, in any of the four formats.

@@ -82,21 +82,65 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8
     return connect(init, out, chosen, binary);
 }
 
-/// Publr added to `chosen`: `publr mcp` in its settings, the build-on-publr skill where it
-/// reads its person's skills, and its device on every site here.
+/// Publr added to `chosen`, saying each step: `publr setup <tool>`.
 fn connect(init: std.process.Init, out: *std.Io.Writer, chosen: Tool, binary: []const u8) !u8 {
+    std.debug.assert(binary.len > 0);
+
+    const added = try add(init, out, chosen, binary, .inherit) orelse return 1;
+
+    try out.writeAll("It works on every site on this computer ");
+    try sites_line(out, added);
+    try out.writeAll(", sites made later included.\n");
+
+    return 0;
+}
+
+/// How many sites a tool works on, in brackets: those now, those once they start with an
+/// admin, and those skipped because their Publr cannot make its device.
+fn sites_line(out: *std.Io.Writer, summary: core.tool_device.Summary) !void {
+    try out.print("({d} now", .{summary.sites});
+
+    if (summary.later > 0) {
+        try out.print("; {d} more once {s} with an admin", .{
+            summary.later,
+            if (summary.later == 1) "it starts" else "they start",
+        });
+    }
+
+    if (summary.skipped > 0) {
+        try out.print("; {d} {s} skipped: {s} Publr is older or refuses its database", .{
+            summary.skipped,
+            if (summary.skipped == 1) "site" else "sites",
+            if (summary.skipped == 1) "its" else "their",
+        });
+    }
+
+    try out.writeAll(")");
+}
+
+/// Publr added to `chosen`: `publr mcp` in its settings, the build-on-publr skill where it
+/// reads its person's skills, and its device on every site here. Each step said on `out`;
+/// the tool's own command's output goes to `output`. Null when the tool could not take it
+/// (said on stderr).
+fn add(
+    init: std.process.Init,
+    out: *std.Io.Writer,
+    chosen: Tool,
+    binary: []const u8,
+    output: std.process.SpawnOptions.StdIo,
+) !?core.tool_device.Summary {
     std.debug.assert(binary.len > 0);
 
     const arena = init.arena.allocator();
     const added = switch (chosen) {
         .cursor => try cursor(init, out, binary),
         .vscode => try vscode(init, out, binary),
-        .claude, .codex => try command(init, out, try steps_for(arena, chosen, binary)),
+        .claude, .codex => try command(init, out, try steps_for(arena, chosen, binary), output),
         .gemini, .antigravity => try settings_entry(init, out, chosen, binary),
     };
 
     if (added != 0) {
-        return added;
+        return null;
     }
 
     const home = init.environ_map.get("HOME") orelse return error.NoHome;
@@ -119,20 +163,10 @@ fn connect(init: std.process.Init, out: *std.Io.Writer, chosen: Tool, binary: []
 
     config.command = binary;
 
-    const summary = core.tool_device.connect(&config, @tagName(chosen)) catch |err| {
+    return core.tool_device.connect(&config, @tagName(chosen)) catch |err| {
         std.debug.print("publr setup: the sites on this computer could not be told: {t}\n", .{err});
-        return 1;
+        return null;
     };
-
-    try out.print("It works on every site on this computer ({d} now", .{summary.sites});
-
-    if (summary.later > 0) {
-        try out.print("; {d} more once they start with an admin", .{summary.later});
-    }
-
-    try out.writeAll("), sites made later included.\n");
-
-    return 0;
 }
 
 /// `publr setup cloud`: the AI tools on this computer approved once for every Cloud
@@ -446,13 +480,18 @@ pub const Steps = struct {
 
 /// The tool's own `mcp add`, after its `mcp remove`, so running it again points the entry at
 /// this binary and changes nothing else.
-fn command(init: std.process.Init, out: *std.Io.Writer, steps: Steps) !u8 {
+fn command(
+    init: std.process.Init,
+    out: *std.Io.Writer,
+    steps: Steps,
+    output: std.process.SpawnOptions.StdIo,
+) !u8 {
     std.debug.assert(steps.add.len > 0);
     std.debug.assert(steps.remove.len > 0);
 
     _ = spawn_ok(init, steps.remove, .ignore);
 
-    if (!spawn_ok(init, steps.add, .inherit)) {
+    if (!spawn_ok(init, steps.add, output)) {
         std.debug.print("publr setup: `{s} mcp add` failed; is {s} installed?\n", .{
             steps.add[0],
             steps.add[0],
@@ -499,10 +538,11 @@ pub fn offers_on(word: []const u8) bool {
 }
 
 /// Asked once on this computer, of a person at a terminal (never of an agent, a script or
-/// Publr Desktop running the command): each AI tool found here without the build-on-publr
-/// skill is offered Publr, added as `publr setup <tool>` adds it. Publr Desktop's welcome
-/// offers the same with Connect. Nothing found: nothing asked, and asked again once a tool
-/// is here. Never fails the command it runs before.
+/// Publr Desktop running the command): the AI tools found here without the build-on-publr
+/// skill, in one list to tick, all ticked to start; each ticked one added as `publr setup
+/// <tool>` adds it, and one summary said at the end. Publr Desktop's welcome offers the same
+/// with Connect. Nothing found: nothing asked, and asked again once a tool is here. Never
+/// fails the command it runs before.
 pub fn offer(init: std.process.Init, config: *const core.Config, out: *std.Io.Writer) void {
     offer_tools(init, config, out) catch |err| {
         std.debug.print("publr: the AI tools here could not be offered Publr: {t}\n", .{err});
@@ -528,11 +568,16 @@ fn offer_tools(init: std.process.Init, config: *const core.Config, out: *std.Io.
     const arena = init.arena.allocator();
     const home = init.environ_map.get("HOME") orelse return;
     var offered: [tools.len]Tool = undefined;
+    var titles: [tools.len][]const u8 = undefined;
+    var ticked: [tools.len]bool = @splat(true);
     var count: u32 = 0;
 
     for (tools) |tool| {
-        if (found(init, arena, home, tool) and !core.skill.in_tool(init.io, arena, home, @tagName(tool))) {
+        const has_skill = core.skill.in_tool(init.io, arena, home, @tagName(tool));
+
+        if (found(init, arena, home, tool) and !has_skill) {
             offered[count] = tool;
+            titles[count] = core.tool_device.title(@tagName(tool));
             count += 1;
         }
     }
@@ -544,31 +589,94 @@ fn offer_tools(init: std.process.Init, config: *const core.Config, out: *std.Io.
     // Marked before asking: a person who leaves halfway is not asked again.
     try core.skill.mark_offered(config);
 
-    const binary = try std.process.executablePathAlloc(init.io, arena);
-
     std.debug.print("Publr can be added to the AI tools on this computer: each then knows how " ++
-        "to build with Publr\n(its build-on-publr skill) and works on every site here. " ++
-        "Later: `publr setup <tool>`, `--remove` takes it out.\n", .{});
+        "to build with Publr\n(its build-on-publr skill) and works on every site here.\n\n", .{});
 
-    for (offered[0..count]) |tool| {
-        std.debug.print("Add Publr to {s}? [Y/n] ", .{core.tool_device.title(@tagName(tool))});
+    core.tick_list.ask("Add Publr to:", titles[0..count], ticked[0..count]) catch {
+        @memset(&ticked, false);
+    };
 
-        var buffer: [64]u8 = undefined;
-        var reader = stdin.readerStreaming(init.io, &buffer);
-        const line = reader.interface.takeDelimiterExclusive('\n') catch null;
-        const answer = std.mem.trim(u8, line orelse "n", " \r\t");
-        const yes = answer.len == 0 or std.ascii.eqlIgnoreCase(answer, "y") or
-            std.ascii.eqlIgnoreCase(answer, "yes");
+    const binary = try std.process.executablePathAlloc(init.io, arena);
+    var quiet: std.Io.Writer.Discarding = .init(&.{});
+    var added: [tools.len][]const u8 = undefined;
+    var added_count: u32 = 0;
+    var failed: [tools.len]Tool = undefined;
+    var failed_count: u32 = 0;
+    var sites: core.tool_device.Summary = .{};
+    var in_cursor = false;
 
-        if (yes) {
-            _ = connect(init, out, tool, binary) catch |err| {
-                std.debug.print("publr setup {t}: {t}\n", .{ tool, err });
-            };
-            try out.flush();
+    for (offered[0..count], ticked[0..count]) |tool, tick| {
+        if (!tick) {
+            continue;
+        }
+
+        std.debug.print("Adding Publr to {s}...\r", .{core.tool_device.title(@tagName(tool))});
+
+        const summary = add(init, &quiet.writer, tool, binary, .ignore) catch |err| blk: {
+            std.debug.print("\x1b[2Kpublr setup {t}: {t}\n", .{ tool, err });
+            break :blk null;
+        };
+
+        std.debug.print("\x1b[2K", .{});
+
+        if (summary) |one| {
+            added[added_count] = core.tool_device.title(@tagName(tool));
+            added_count += 1;
+            sites = one;
+            in_cursor = in_cursor or tool == .cursor;
+        } else {
+            failed[failed_count] = tool;
+            failed_count += 1;
         }
     }
 
-    std.debug.print("\n", .{});
+    try said(out, added[0..added_count], sites, in_cursor);
+
+    for (failed[0..failed_count]) |tool| {
+        try out.print("Publr could not be added to {s}; `publr setup {t}` says why.\n", .{
+            core.tool_device.title(@tagName(tool)),
+            tool,
+        });
+    }
+
+    if (failed_count > 0) {
+        try out.writeAll("\n");
+    }
+    try out.flush();
+}
+
+/// The offer's one closing summary: the tools Publr was added to and the sites they work on.
+fn said(
+    out: *std.Io.Writer,
+    added: []const []const u8,
+    sites: core.tool_device.Summary,
+    in_cursor: bool,
+) !void {
+    if (added.len == 0) {
+        try out.writeAll("Publr was added to no AI tool. Later: `publr setup <tool>`.\n\n");
+        return;
+    }
+
+    try out.writeAll("Added Publr to ");
+
+    for (added, 0..) |title, index| {
+        if (index > 0) {
+            try out.writeAll(if (index + 1 == added.len) " and " else ", ");
+        }
+
+        try out.writeAll(title);
+    }
+
+    try out.writeAll(": each knows how to build with Publr and works on every site on this " ++
+        "computer ");
+    try sites_line(out, sites);
+    try out.writeAll(", sites made later included.\n");
+
+    if (in_cursor) {
+        try out.writeAll("Cursor asks to install publr in its own window: choose Install.\n");
+    }
+
+    try out.writeAll("`publr setup <tool> --remove` takes it out again.\n\n");
 }
 
 const tools = [_]Tool{ .claude, .codex, .cursor, .vscode, .gemini, .antigravity };

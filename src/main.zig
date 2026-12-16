@@ -53,6 +53,8 @@ const usage =
     \\                             --language <code>: its language (pl), not the default
     \\                             --time-zone <name>: its time zone (Europe/Warsaw), not
     \\                             the default (else this computer's)
+    \\                             --no-open: nothing opened, Desktop or browser
+    \\                             (`publr open` later)
     \\  publr init [<path>]        that folder made a site, or set up and listed (.: here)
     \\  publr ls [--json]          every site: on this computer (in every listed folder), on
     \\                             Cloud, and the self-hosted ones signed in to
@@ -161,7 +163,7 @@ const usage =
 pub fn main(init: std.process.Init) u8 {
     return run(init) catch |err| {
         switch (err) {
-            error.Usage => std.debug.print("{s}", .{usage}),
+            error.Usage => refuse_words(init),
             error.NoSuchSite => std.debug.print("publr: no such site; `publr ls` lists them\n", .{}),
             error.NotASite, error.BadConfig, error.ConfigNewer, error.Refused => {},
             error.PermissionDenied, error.AccessDenied => refused_somewhere(init),
@@ -170,6 +172,133 @@ pub fn main(init: std.process.Init) u8 {
 
         return 1;
     };
+}
+
+/// Words the command refused, said: a flag a command of its own does not take in one line,
+/// else that command's lines of the usage; the whole usage for any other command.
+fn refuse_words(init: std.process.Init) void {
+    const arena = init.arena.allocator();
+    const args = init.minimal.args.toSlice(arena) catch &.{};
+    const text = refusal_of(arena, args) catch usage;
+
+    std.debug.print("{s}", .{text});
+}
+
+/// What `refuse_words` says for `args` (the program's name first).
+fn refusal_of(arena: std.mem.Allocator, args: []const []const u8) ![]const u8 {
+    if (args.len < 2) {
+        return usage;
+    }
+
+    var words: []const []const u8 = args[1..];
+    _ = take_globals(arena, &words) catch return usage;
+
+    if (words.len == 0 or own(words) == null) {
+        return usage;
+    }
+
+    const name = words[0];
+    const help = (try help_of(arena, usage, name)) orelse return usage;
+
+    for (words[1..]) |word| {
+        if (word.len < 2 or word[0] != '-') {
+            continue;
+        }
+
+        const flag = word[0 .. std.mem.indexOfScalar(u8, word, '=') orelse word.len];
+
+        if (takes_flag(help, flag)) {
+            continue;
+        }
+
+        const flags = try flags_of(arena, help);
+
+        if (flags.len == 0) {
+            return std.fmt.allocPrint(arena, "publr: unknown flag \"{s}\"; publr {s} takes " ++
+                "none (`publr {s} --help`)\n", .{ flag, name, name });
+        }
+
+        return std.fmt.allocPrint(arena, "publr: unknown flag \"{s}\"; publr {s} takes {s} " ++
+            "(`publr {s} --help` says what each does)\n", .{ flag, name, flags, name });
+    }
+
+    return help;
+}
+
+/// Whether `help` names `flag` whole: `--admin` is not taken by `--admin-only` alone.
+fn takes_flag(help: []const u8, flag: []const u8) bool {
+    std.debug.assert(flag.len > 0);
+
+    var from: usize = 0;
+
+    while (std.mem.indexOfPos(u8, help, from, flag)) |at| {
+        const end = at + flag.len;
+        const before_ok = at == 0 or !flag_char(help[at - 1]);
+        const after_ok = end == help.len or !flag_char(help[end]);
+
+        if (before_ok and after_ok) {
+            return true;
+        }
+
+        from = at + 1;
+    }
+
+    return false;
+}
+
+fn flag_char(char: u8) bool {
+    return std.ascii.isAlphanumeric(char) or char == '-';
+}
+
+/// The `--flags` `help` names, each once, in order, joined by ", ".
+fn flags_of(arena: std.mem.Allocator, help: []const u8) ![]const u8 {
+    var seen: std.ArrayList([]const u8) = .empty;
+    var index: usize = 0;
+
+    while (std.mem.indexOfPos(u8, help, index, "--")) |at| {
+        var end = at + 2;
+
+        while (end < help.len and flag_char(help[end])) : (end += 1) {}
+
+        index = end;
+
+        if (end == at + 2 or (at > 0 and flag_char(help[at - 1]))) {
+            continue;
+        }
+
+        const flag = help[at..end];
+
+        for (seen.items) |known| {
+            if (std.mem.eql(u8, known, flag)) break;
+        } else {
+            try seen.append(arena, flag);
+        }
+    }
+
+    return std.mem.join(arena, ", ", seen.items);
+}
+
+test "a flag a command does not take is refused in one line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const said = try refusal_of(arena.allocator(), &.{ "publr", "new", "shop", "--nope" });
+
+    try std.testing.expect(std.mem.startsWith(u8, said, "publr: unknown flag \"--nope\"; " ++
+        "publr new takes --for, --like, --admin-only, --preset, --answer, --publr, --admin, "));
+    try std.testing.expect(std.mem.endsWith(u8, said, "--no-open (`publr new --help` says " ++
+        "what each does)\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said, "\n"));
+
+    const taken = try refusal_of(arena.allocator(), &.{ "publr", "new", "--admin" });
+
+    try std.testing.expect(std.mem.startsWith(u8, taken, "  publr new <name>"));
+
+    const none = try refusal_of(arena.allocator(), &.{ "publr", "rename", "-x" });
+
+    try std.testing.expectEqualStrings("publr: unknown flag \"-x\"; publr rename takes none " ++
+        "(`publr rename --help`)\n", none);
+    try std.testing.expectEqualStrings(usage, try refusal_of(arena.allocator(), &.{"publr"}));
 }
 
 /// A refusal the command did not catch where it happened: the folders it writes, named, and
@@ -882,6 +1011,7 @@ fn new(
     var answers: std.ArrayList(core.presets.Answer) = .empty;
     var request: []const u8 = "";
     var like: []const u8 = "";
+    var opens = true;
     var index: usize = 0;
 
     while (index < rest.len) : (index += 1) {
@@ -889,6 +1019,8 @@ fn new(
 
         if (std.mem.eql(u8, word, "--admin-only")) {
             options.admin_only = true;
+        } else if (std.mem.eql(u8, word, "--no-open")) {
+            opens = false;
         } else if (std.mem.eql(u8, word, "--for") and index + 1 < rest.len) {
             index += 1;
             request = std.mem.trim(u8, rest[index], " \t\n");
@@ -996,7 +1128,8 @@ fn new(
     // The folder first, its tab open in Desktop ("Starting…") while its release is fetched
     // and its server started.
     const folder = try core.project.place(config, chosen, options);
-    const shown = try show_in_desktop(init, config, out, folder, true);
+    // `--no-open`: nothing opened, Desktop included; `publr open` does it later.
+    const shown: Shown = if (opens) try show_in_desktop(init, config, out, folder, true) else .absent;
     var site = try core.project.finish(config, folder, config.folder, self_path, options);
 
     try out.print("created {s} in {s}\n", .{ site.name, site.folder });
@@ -1047,7 +1180,7 @@ fn new(
 
     try invite(config, out);
 
-    if (shown != .opened) {
+    if (opens and shown != .opened) {
         try out.flush();
         _ = try show_link(init, out, shown, try core.sign_on.entry(config, &site, publr, "/admin"));
     }

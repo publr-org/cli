@@ -450,7 +450,6 @@ fn list_folder(config: *Config, folder: []const u8) !void {
     }
 }
 
-/// A Publr command in `folder`; its output, or an error with it printed.
 /// Whether the Publr at `publr` has `plugin install_language`: its `--help` answers, which
 /// asks nothing of the site and prints nothing here.
 fn installs_languages(config: *const Config, publr: []const u8, folder: []const u8) bool {
@@ -467,11 +466,33 @@ fn installs_languages(config: *const Config, publr: []const u8, folder: []const 
     return versions.succeeded(result.term);
 }
 
+/// A Publr command in `folder`; its output, or an error with it printed.
 pub fn run(
     config: *const Config,
     publr: []const u8,
     folder: []const u8,
     args: []const []const u8,
+) ![]const u8 {
+    return run_as(config, publr, folder, args, .loud);
+}
+
+/// A Publr command in `folder`; its output, or an error with nothing printed: for a caller
+/// that says in its own words what a failure means (an older Publr, a database it refuses).
+pub fn run_quiet(
+    config: *const Config,
+    publr: []const u8,
+    folder: []const u8,
+    args: []const []const u8,
+) ![]const u8 {
+    return run_as(config, publr, folder, args, .quiet);
+}
+
+fn run_as(
+    config: *const Config,
+    publr: []const u8,
+    folder: []const u8,
+    args: []const []const u8,
+    failure: enum { loud, quiet },
 ) ![]const u8 {
     std.debug.assert(args.len > 0);
 
@@ -488,6 +509,10 @@ pub fn run(
     });
 
     if (!versions.succeeded(result.term)) {
+        if (failure == .quiet) {
+            return error.PublrFailed;
+        }
+
         std.debug.print("publr: `publr {s}` failed in {s}:\n{s}{s}\n", .{
             args[0],
             folder,

@@ -7,14 +7,19 @@
 started="$(cat /tmp/eval/started)"
 pattern="$(cat /tmp/eval/tool-pattern)"
 while :; do
-    for url in $("$HOME/.local/bin/publr" ls --json 2>/dev/null | sed -n 's/.*"site": *"\([^"]*\)".*/\1/p'); do
-        if [ -n "$url" ] && curl -fs -o /dev/null "$url"; then
-            seconds=$(( $(date +%s) - started ))
-            calls="$(grep -cE "$pattern" /tmp/eval/transcript 2>/dev/null || true)"
-            echo "${calls:-0}" > /tmp/eval/first-page-round-trips
-            echo "$seconds" > /tmp/eval/first-page
-            exit 0
-        fi
+    # Wherever the agent put the command: install.sh's folder (Desktop's link too) or Homebrew.
+    for publr in "$HOME/.local/bin/publr" /opt/homebrew/bin/publr /usr/local/bin/publr; do
+        [ -x "$publr" ] || continue
+        for url in $("$publr" ls --json 2>/dev/null | sed -n 's/.*"site": *"\([^"]*\)".*/\1/p'); do
+            if [ -n "$url" ] && curl -fs -o /dev/null "$url"; then
+                seconds=$(( $(date +%s) - started ))
+                calls="$(grep -cE "$pattern" /tmp/eval/transcript 2>/dev/null || true)"
+                echo "${calls:-0}" > /tmp/eval/first-page-round-trips
+                echo "$seconds" > /tmp/eval/first-page
+                exit 0
+            fi
+        done
+        break
     done
     sleep 1
 done
