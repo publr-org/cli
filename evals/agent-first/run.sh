@@ -7,10 +7,9 @@
 #
 #   --agent  claude | codex | cursor | gemini | none (no agent: the steps the guide says, run
 #            as a script, to check the machine and the measuring)
-#   --os     macos | linux. macOS runs on macvm (~/Documents/publrv2/macvm, its README): a
-#            throwaway copy of the `agents` machine, with Claude Code, Codex and Gemini CLI
-#            in it. Linux needs another sandbox: it still calls Cua, which is no longer on
-#            this Mac, and macvm has no Linux machines yet.
+#   --os     macos | linux. Both run on macvm (~/Documents/publrv2/macvm, its README): a
+#            throwaway copy of the `agents` machine (macOS) or of `agents-linux` (Ubuntu
+#            26.04 arm64), with Claude Code, Codex and Gemini CLI in it.
 #   --path   accepted | declined | no-screen: Publr Desktop accepted, declined, or a machine
 #            with no screen (Linux has none; on macOS the agent is told there is none)
 #   --task   a file in tasks/ (the request, as people ask)
@@ -19,17 +18,17 @@
 #   --keep   leave the machine running, to look around in it (`macvm ip <run>` and ssh, as
 #            macvm's README says; `macvm stop <run>` when done)
 #
-# Sign-ins, on macOS, are Dawid's subscriptions, brought in from this Mac for the run only,
-# as macvm's README says, never printed or written here: Claude Code takes the token in
-# ~/.macvm/claude-token (CLAUDE_CODE_OAUTH_TOKEN), Codex gets a copy of ~/.codex/auth.json
-# (refused when its last refresh is 7 days old or more: a refresh in the run may sign this
-# Mac out; run any codex command here first). Gemini CLI has no sign-in set up, and Cursor
-# is not in the `agents` machine: both are refused on macOS for now. On Linux the agent's key
-# comes from this computer's environment: ANTHROPIC_API_KEY (claude), OPENAI_API_KEY (codex),
-# CURSOR_API_KEY (cursor), GEMINI_API_KEY (gemini). Nothing else of this computer goes in.
+# Sign-ins, on macOS and Linux alike, are Dawid's subscriptions, brought in from this Mac for
+# the run only, as macvm's README says, never printed or written here: Claude Code takes the
+# token in ~/.macvm/claude-token (CLAUDE_CODE_OAUTH_TOKEN), Codex gets a copy of
+# ~/.codex/auth.json (refused when its last refresh is 7 days old or more: a refresh in the
+# run may sign this Mac out; run any codex command here first). Gemini CLI has no sign-in set
+# up, and Cursor is in neither machine: both are refused for now. Nothing else of this
+# computer goes in.
 #
 # Apple lets two macOS machines run at a time, and other sessions use macvm too: a macOS run
-# waits (up to an hour) while two are running, and stops only the machine it started.
+# waits (up to an hour) while two are running. Linux machines have no such limit and start
+# at once. Each run stops only the machine it started.
 #
 # Measured, into reports/<run>/: the seconds and round trips from the request to the first
 # page a site the agent made answers (200 on its address), how often the agent asked the
@@ -53,7 +52,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 agent="" os="macos" path="no-screen" task="" command="" keep=0
 time_limit_s=1800
 
-usage() { sed -n '2,49p' "$0"; exit 2; }
+usage() { sed -n '2,48p' "$0"; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -72,11 +71,8 @@ done
 macvm="${MACVM:-$HOME/Documents/publrv2/macvm/zig-out/bin/macvm}"
 case "$os" in
     linux)
-        image="ghcr.io/trycua/linux:24.04"
-        if ! command -v cua >/dev/null 2>&1; then
-            echo "run.sh: Linux runs need another sandbox: they still call Cua, which is not on this Mac, and macvm has no Linux machines yet" >&2
-            exit 2
-        fi
+        image="macvm agents-linux"
+        [ -x "$macvm" ] || { echo "run.sh: no macvm at $macvm (build it: zig build in ~/Documents/publrv2/macvm)" >&2; exit 2; }
         ;;
     macos)
         image="macvm agents"
@@ -96,8 +92,9 @@ if [ "$os" = "linux" ] && [ "$path" != "no-screen" ]; then
 fi
 
 case "$os:$agent" in
-    macos:gemini) echo "run.sh: Gemini CLI has no sign-in set up on macvm yet (Dawid's subscriptions only, no API keys)" >&2; exit 2 ;;
+    *:gemini) echo "run.sh: Gemini CLI has no sign-in set up on macvm yet (Dawid's subscriptions only, no API keys)" >&2; exit 2 ;;
     macos:cursor) echo "run.sh: Cursor is not in macvm's agents machine" >&2; exit 2 ;;
+    linux:cursor) echo "run.sh: Cursor is not in macvm's agents-linux machine" >&2; exit 2 ;;
 esac
 
 request="$(cat "$here/tasks/$task.txt")"
@@ -116,15 +113,21 @@ out="$here/reports/$run"
 box="pe-$(date +%s)"
 mkdir -p "$out"
 
-# The machine: on macOS a throwaway copy of macvm's `agents`, on Linux a Cua sandbox.
+# The machine: a throwaway copy of macvm's `agents` (macOS) or `agents-linux` (Linux).
 # in_box <command> [NAME...]: the command in it, with sh; each NAME is passed in from this
-# side's environment (macOS) for this command only.
+# side's environment for this command only.
 # to_box <file> <path>: a file copied in, to an absolute path in the machine.
 case "$os" in
     macos)
         # Apple's two machines at a time, other sessions' included: wait for a free one.
         waited=0
-        while [ "$("$macvm" ls | awk '$0 ~ / running / { n++ } END { print n + 0 }')" -ge 2 ]; do
+        # Only macOS machines count: columns found by their header (an older macvm has no
+        # KIND column, and all its machines are macOS).
+        while [ "$("$macvm" ls | awk '
+            NR == 1 { k = index($0, "KIND"); s = index($0, "STATE"); next }
+            { split(substr($0, s), st, " "); kind = "macos"; if (k) split(substr($0, k), kd, " ")
+              if (k) kind = kd[1]; if (st[1] == "running" && kind == "macos") n++ }
+            END { print n + 0 }')" -ge 2 ]; do
             [ "$waited" -lt 3600 ] || { echo "run.sh: two macOS machines have been running for an hour; none started" >&2; exit 1; }
             [ "$waited" -gt 0 ] || echo "run.sh: two macOS machines are running; waiting for one to stop"
             sleep 30; waited=$((waited + 30))
@@ -150,15 +153,24 @@ case "$os" in
         }
         ;;
     linux)
-        echo "run.sh: $run in sandbox $box"
-        cua sb create "$image" --name "$box" >/dev/null
-        in_box() { cua sb exec "$box" --timeout "$time_limit_s" -- sh -c "$1"; }
-        to_box() { cua sb cp "$1" "$box:$2"; }
+        # Apple's limit is for macOS machines only: a Linux run starts at once.
+        echo "run.sh: $run in a copy of macvm's agents-linux"
+        box="$("$macvm" start agents-linux --as "$box")" || { echo "run.sh: macvm could not start a machine" >&2; exit 1; }
+        echo "run.sh: machine $box"
+        in_box() {
+            set -- "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" "$@"
+            cmd="$1"; shift 2
+            envs=""
+            for n in "$@"; do envs="$envs --env $n"; done
+            # shellcheck disable=SC2086
+            "$macvm" exec "$box" $envs -- "sh -c '$cmd'"
+        }
+        to_box() { "$macvm" cp "$1" "$box:$2"; }
         finish() {
             if [ "$keep" = 1 ]; then
-                echo "run.sh: kept: cua sb shell $box; cua sb rm --force $box when done"
+                echo "run.sh: kept: $macvm ip $box, ssh in as macvm's README says; $macvm stop $box when done"
             else
-                cua sb rm --force "$box" >/dev/null 2>&1 || echo "run.sh: could not remove sandbox $box" >&2
+                "$macvm" stop "$box" >/dev/null 2>&1 || echo "run.sh: could not stop machine $box" >&2
             fi
         }
         ;;
@@ -177,19 +189,19 @@ if [ -n "$command" ]; then
     installer="sh /tmp/install.sh"
 fi
 
-# The agent, installed the way its own docs say (on macOS: already in `agents`), signed in,
-# and how it runs with no one at the keyboard. `calls` matches one line of its transcript per
-# tool call it makes: a round trip. `pass` names what the agent's command gets from here.
-key="" pass=""
-case "$os:$agent" in
-    macos:claude)
+# The agent, already in the machine (`agents`, `agents-linux`), signed in, and how it runs
+# with no one at the keyboard. `calls` matches one line of its transcript per tool call it
+# makes: a round trip. `pass` names what the agent's command gets from here.
+pass=""
+case "$agent" in
+    claude)
         token_file="$HOME/.macvm/claude-token"
         CLAUDE_CODE_OAUTH_TOKEN="$(grep -o 'sk-ant-oat[A-Za-z0-9_-]*' "$token_file" 2>/dev/null | head -1 || true)"
         [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "run.sh: no Claude Code token in $token_file (claude setup-token, macvm's README)" >&2; exit 2; }
         export CLAUDE_CODE_OAUTH_TOKEN
         pass="CLAUDE_CODE_OAUTH_TOKEN"
         ;;
-    macos:codex)
+    codex)
         auth="$HOME/.codex/auth.json"
         refreshed="$(sed -n 's/.*"last_refresh": *"\([0-9-]*\)T.*/\1/p' "$auth" 2>/dev/null | head -1)"
         [ -n "$refreshed" ] || { echo "run.sh: no Codex sign-in in $auth" >&2; exit 2; }
@@ -200,22 +212,6 @@ case "$os:$agent" in
         fi
         in_box "mkdir -p ~/.codex"
         to_box "$auth" .codex/auth.json
-        ;;
-    linux:claude)
-        key="ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is not set}"
-        in_box "curl -fsSL https://claude.ai/install.sh | bash" >"$out/install-agent.log" 2>&1
-        ;;
-    linux:codex)
-        key="OPENAI_API_KEY=${OPENAI_API_KEY:?OPENAI_API_KEY is not set}"
-        in_box "curl -fsSL https://github.com/openai/codex/releases/latest/download/codex-\$(uname -m)-unknown-linux-musl.tar.gz | tar xz -C /usr/local/bin && mv /usr/local/bin/codex-* /usr/local/bin/codex" >"$out/install-agent.log" 2>&1
-        ;;
-    linux:cursor)
-        key="CURSOR_API_KEY=${CURSOR_API_KEY:?CURSOR_API_KEY is not set}"
-        in_box "curl -fsS https://cursor.com/install | bash" >"$out/install-agent.log" 2>&1
-        ;;
-    linux:gemini)
-        key="GEMINI_API_KEY=${GEMINI_API_KEY:?GEMINI_API_KEY is not set}"
-        in_box "command -v npm >/dev/null || (apt-get update -q && apt-get install -yq nodejs npm); npm install -g @google/gemini-cli" >"$out/install-agent.log" 2>&1
         ;;
 esac
 case "$agent" in
@@ -273,7 +269,7 @@ else
     # In the background, with a watchdog: past the time limit the agent is stopped in the
     # machine (macvm's exec has no time limit of its own).
     # shellcheck disable=SC2086
-    in_box "mkdir -p ~/work && cd ~/work && { $key $binary_env $start '$quoted' && echo eval-ok; } 2>&1 | tee -a /tmp/eval/transcript; grep -q '^eval-ok' /tmp/eval/transcript" $pass \
+    in_box "mkdir -p ~/work && cd ~/work && { $binary_env $start '$quoted' && echo eval-ok; } 2>&1 | tee -a /tmp/eval/transcript; grep -q '^eval-ok' /tmp/eval/transcript" $pass \
         >"$out/transcript.txt" 2>&1 &
     agent_pid=$!
     ( sleep "$time_limit_s" && echo "run.sh: the agent ran $time_limit_s s; stopped" >"$out/stopped.txt" &&

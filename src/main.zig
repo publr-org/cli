@@ -127,8 +127,8 @@ const usage =
     \\                             --no-browser, --claim <code>, --sign-on <token>
     \\  publr logout [<address>]   signed out there, and forgotten here
     \\  publr whoami [<address>]   who this computer is there, and what it may do
-    \\  publr cloud login          this computer signed in to Publr Cloud (--cloud <dashboard>),
-    \\                             Publr Desktop with it
+    \\  publr cloud login          this computer signed in to Publr Cloud by a link approved on
+    \\                             any device (--cloud <dashboard>); Publr Desktop with it
     \\  publr cloud logout         signed out there, in Publr Desktop too
     \\  publr deploy               this site made a Publr Cloud project (also `cloud deploy`)
     \\                             --space, --slug <address>, --name, --cloud <dashboard>

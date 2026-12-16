@@ -59,6 +59,12 @@ templates read at runtime, never compiled). It is never a modified core.
      what `publr --env <name> done "<what was built, one or two lines>"` prints, as it is:
      the preview, the review link and the admin. `publr open <review>` opens it for the
      person, signed in. They merge it in one click.
+   - **No screen:** when your person cannot open this computer (a server, a machine over
+     SSH, a hosted agent), run `publr deploy` before the branch: it prints a link your person
+     opens, wherever they are, to approve this computer, then puts the site on Publr Cloud
+     (free on `.publr.app`) and the folder becomes a copy of it, so you work there and end
+     with the review link `publr push` prints. Never open a tunnel (cloudflared, ngrok):
+     it puts the admin on the internet.
    - Elsewhere (a server, Publr Cloud): a folder set up from the site's Overview is signed
      in and names it in `.publr/site`. Any other: `publr login <address>` prints a link its
      owner approves in that Publr's admin; then `publr --site <address> <command>`. Never

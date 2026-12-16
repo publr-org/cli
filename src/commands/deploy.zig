@@ -145,8 +145,8 @@ pub fn run(
     }
 
     // The account is asked for here, at Put it live, and nowhere before: not signed in yet,
-    // the person approves this computer in the browser now (signing up with Google or GitHub
-    // if they have no account) and the deploy goes on.
+    // the person opens the link it prints on any device and approves this computer there
+    // (signing up with Google or GitHub if they have no account), and the deploy goes on.
     const token = try cloud_login.token_for(init, options.dashboard, cloud_login.token_variable) orelse blk: {
         if (options.json) {
             std.debug.print("publr deploy: not signed in to {s}; run `publr cloud login`\n", .{

@@ -1,7 +1,10 @@
-//! `publr cloud login`: this computer signed in to the person's Publr Cloud account, as Publr
-//! Desktop signs in (`cloud/docs/projects.md`, "Apps signed in to an account"): OAuth with
-//! PKCE in the browser, back through a one-off listener on 127.0.0.1. The token is kept
-//! with the CLI's others, under the dashboard's address; `cloud deploy` takes it from there.
+//! `publr cloud login` (and `publr deploy` when not signed in yet): this computer signed in to
+//! the person's Publr Cloud account by a link they open on any device and approve (OAuth's
+//! device authorization grant, RFC 8628), so it works on a server or over SSH too. AI tools
+//! (`cloud_tools.zig`) sign in as Publr Desktop does (`cloud/docs/projects.md`, "Apps signed
+//! in to an account"): OAuth with PKCE in this computer's browser, back through a one-off
+//! listener on 127.0.0.1 (`signed_in_as`). The token is kept with the CLI's others, under
+//! the dashboard's address; `cloud deploy` takes it from there.
 //! Desktop keeps its sign-in in the same place: signing in or out in either does it for both.
 const std = @import("std");
 const api = @import("publr_api");
@@ -69,7 +72,8 @@ pub fn run(init: std.process.Init, out: *std.Io.Writer, dashboard: []const u8) !
     const arena = init.arena.allocator();
     const token = signed_in(init, arena, out, dashboard) catch |err| {
         std.debug.print("publr cloud login: {s}\n", .{switch (err) {
-            error.Denied => "the sign-in was cancelled in the browser",
+            error.Denied => "the sign-in was denied on the link",
+            error.Expired => "nobody approved the link within ten minutes; run it again",
             error.Refused => "Publr Cloud did not take the sign-in; try again",
             else => @errorName(err),
         }});
@@ -104,16 +108,109 @@ pub const Client = struct {
     done: []const u8 = "Signed in to Publr Cloud",
 };
 
-/// The browser opened on Cloud's sign-in; the token for the code it comes back with.
+/// What Cloud answers a sign-in by link (RFC 8628): the link the person opens, and the code
+/// this computer asks again with.
+const Asked = struct {
+    device_code: []const u8,
+    user_code: []const u8,
+    verification_uri_complete: []const u8,
+    expires_in: u32,
+    interval: u32,
+};
+
+/// Cloud's sign-in by link: the person opens it wherever they are (this computer's browser
+/// when it has one, their phone or laptop when the command runs on a server or over SSH)
+/// and allows it; this computer asks Cloud until they decide. Nothing comes back to this
+/// computer, so it works where a browser here would not.
 fn signed_in(
     init: std.process.Init,
     arena: std.mem.Allocator,
     out: *std.Io.Writer,
     dashboard: []const u8,
 ) ![]const u8 {
-    return signed_in_as(init, arena, out, dashboard, .{
-        .id = client_id,
+    std.debug.assert(dashboard.len > 0);
+
+    const asking = try posted(init.io, arena, .{
+        .url = try std.fmt.allocPrint(arena, "{s}/oauth/device_authorization", .{dashboard}),
+        .form = "client_id=" ++ client_id,
     });
+
+    if (asking.status != .ok) {
+        return error.Refused;
+    }
+
+    const asked = try std.json.parseFromSliceLeaky(Asked, arena, asking.body, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
+
+    std.debug.assert(asked.interval > 0);
+
+    try out.print("Approve this computer: open {s} on any device and sign in to Publr " ++
+        "Cloud (the code is {s}).\nWaiting for the approval...\n", .{
+        asked.verification_uri_complete,
+        asked.user_code,
+    });
+    try out.flush();
+    login.open_browser(init, asked.verification_uri_complete);
+
+    return collected(init.io, arena, dashboard, asked);
+}
+
+/// Asks Cloud every `interval` seconds until the person decides or the link lapses: the
+/// account's token once they allowed it.
+fn collected(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    dashboard: []const u8,
+    asked: Asked,
+) ![]const u8 {
+    std.debug.assert(asked.interval > 0);
+
+    const url = try std.fmt.allocPrint(arena, "{s}/oauth/token", .{dashboard});
+    const form = try std.fmt.allocPrint(arena, "grant_type={s}&device_code={s}&client_id={s}", .{
+        "urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code",
+        asked.device_code,
+        client_id,
+    });
+    const attempts_max = asked.expires_in / asked.interval + 2;
+    var interval = asked.interval;
+    var attempt: u32 = 0;
+
+    while (attempt < attempts_max) : (attempt += 1) {
+        try std.Io.sleep(io, .fromSeconds(interval), .awake);
+
+        // A network blip or Cloud restarting while the person decides is no reason to give
+        // up: the request waits for them there either way.
+        const answer = posted(io, arena, .{
+            .url = url,
+            .form = form,
+        }) catch continue;
+
+        if (answer.status == .ok) {
+            return token_of(arena, answer.body);
+        }
+
+        const Refusal = struct {
+            @"error": []const u8 = "",
+        };
+        const refusal = std.json.parseFromSliceLeaky(Refusal, arena, answer.body, .{
+            .ignore_unknown_fields = true,
+        }) catch continue;
+        const said = refusal.@"error";
+
+        if (std.mem.eql(u8, said, "slow_down")) {
+            interval += 5;
+        } else if (std.mem.eql(u8, said, "access_denied")) {
+            return error.Denied;
+        } else if (std.mem.eql(u8, said, "expired_token")) {
+            return error.Expired;
+        } else if (!std.mem.eql(u8, said, "authorization_pending")) {
+            return error.Refused;
+        }
+    }
+
+    return error.Expired;
 }
 
 /// The browser opened on Cloud's approve page for `client`; the token for the code it comes
@@ -265,6 +362,49 @@ fn exchanged(
 ) ![]const u8 {
     std.debug.assert(form.len > 0);
 
+    const answer = try posted(io, arena, .{
+        .url = try std.fmt.allocPrint(arena, "{s}/oauth/token", .{dashboard}),
+        .form = form,
+    });
+
+    if (answer.status != .ok) {
+        return error.Refused;
+    }
+
+    return token_of(arena, answer.body);
+}
+
+/// The access token in `/oauth/token`'s answer.
+fn token_of(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
+    const Token = struct {
+        access_token: []const u8,
+    };
+    const token = try std.json.parseFromSliceLeaky(Token, arena, body, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
+
+    if (token.access_token.len == 0) {
+        return error.Refused;
+    }
+
+    return token.access_token;
+}
+
+const Form = struct {
+    url: []const u8,
+    form: []const u8,
+};
+const Answer = struct {
+    status: std.http.Status,
+    body: []const u8,
+};
+
+/// A form posted to Cloud's OAuth addresses: its status and body, whatever the status.
+fn posted(io: std.Io, arena: std.mem.Allocator, sent: Form) !Answer {
+    std.debug.assert(sent.url.len > 0);
+    std.debug.assert(sent.form.len > 0);
+
     var client: std.http.Client = .{
         .allocator = arena,
         .io = io,
@@ -274,10 +414,10 @@ fn exchanged(
     var body: std.Io.Writer.Allocating = .init(arena);
     const result = try client.fetch(.{
         .location = .{
-            .url = try std.fmt.allocPrint(arena, "{s}/oauth/token", .{dashboard}),
+            .url = sent.url,
         },
         .method = .POST,
-        .payload = form,
+        .payload = sent.form,
         .keep_alive = false,
         .headers = .{
             .content_type = .{
@@ -287,19 +427,10 @@ fn exchanged(
         .response_writer = &body.writer,
     });
 
-    if (result.status != .ok) {
-        return error.Refused;
-    }
-
-    const Token = struct {
-        access_token: []const u8,
+    return .{
+        .status = result.status,
+        .body = body.written(),
     };
-    const token = try std.json.parseFromSliceLeaky(Token, arena, body.written(), .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    });
-
-    return token.access_token;
 }
 
 /// Who signed in, as `cloud.spaces` says.
