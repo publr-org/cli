@@ -1,6 +1,6 @@
 .{
     .name = .publr_cli,
-    .version = "0.5.0",
+    .version = "0.5.1",
     .fingerprint = 0x36cefe17303bd63f,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
