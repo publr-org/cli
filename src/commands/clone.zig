@@ -233,13 +233,29 @@ pub fn run(
             try base_with_media_origin(config, publr, folder);
             try said.print("Media loads from {s}: none came down.\n", .{site.address});
         } else {
-            const written = try site_data.write_placeholders(config, publr, folder);
+            const written = try placeholders_served(config, publr, folder);
 
             try said.print("Placeholders stand in for {d} media files; push never sends them.\n", .{written});
         }
     }
 
     return code;
+}
+
+/// Placeholders for a copy that is served already: its Publr writes them only while no server
+/// runs, so it stops for the moment that takes.
+fn placeholders_served(config: *Config, publr: []const u8, folder: []const u8) !u32 {
+    std.debug.assert(folder.len > 0);
+
+    var site = try core.sites.load(config, folder, std.fs.path.dirname(folder) orelse folder);
+
+    try core.server.stop(config, &site);
+
+    const written = site_data.write_placeholders(config, publr, folder);
+
+    try core.server.start(config, &site, publr);
+
+    return written;
 }
 
 /// `media_origin`, set up in the copy after its base came down, is the copy's own, never its
@@ -250,7 +266,7 @@ fn base_with_media_origin(config: *Config, publr: []const u8, folder: []const u8
 
     var link = try links.read_clone(config, folder, publr) orelse return;
 
-    link.since = try site_data.base_from_folder(config, publr, folder);
+    link.since = try site_data.base_from_folder(config, publr, folder, true);
     try links.write_clone(config, folder, link);
 }
 

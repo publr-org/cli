@@ -517,8 +517,9 @@ pub fn publr_run(
 }
 
 /// `plugin add` as the site's operator, then `plugin enable` for a new plugin or `plugin
-/// update` for its next version; nothing when the installed one is this very module. In the
-/// running server when one runs, so the new version is live when this returns.
+/// update` for its next version; nothing when the installed one is this very module and runs.
+/// One whose module is missing gets it back. In the running server when one runs, so the new
+/// version is live when this returns.
 fn install_here(
     init: std.process.Init,
     config: *const Config,
@@ -536,7 +537,6 @@ fn install_here(
 
     const hex = std.fmt.bytesToHex(digest, .lower);
     const listed = try std.fmt.allocPrint(arena, "\"name\": \"{s}\"", .{name});
-    const hashed = try std.fmt.allocPrint(arena, "\"hash\": \"{s}\"", .{&hex});
     const plugins = try publr_output(init, config, publr, folder, &.{ "--as-admin", "plugin", "list" }) orelse return 1;
 
     // Asked only once the plugin is there: `plugin get` reports a missing one as an error.
@@ -544,7 +544,7 @@ fn install_here(
         const installed = try publr_output(init, config, publr, folder, &.{ "--as-admin", "plugin", "get", "--name", name });
 
         if (installed) |text| {
-            if (std.mem.indexOf(u8, text, hashed) != null) {
+            if (try up_to_date(arena, text, &hex)) {
                 std.debug.print("{s} is up to date\n", .{name});
                 return 0;
             }
@@ -552,6 +552,12 @@ fn install_here(
     }
 
     const added = try publr_output(init, config, publr, folder, &.{ "--as-admin", "plugin", "add", "--file", module }) orelse return 1;
+
+    if (try restored(arena, added)) {
+        std.debug.print("{s}'s module was missing and is back\n", .{name});
+        return 0;
+    }
+
     const update = std.mem.indexOf(u8, added, "\"update\": true") != null;
     // An agent switches it on as its device: what only a person may allow is asked of them.
     if (core.agent.tool_of(init.environ_map)) |tool| {
@@ -564,6 +570,41 @@ fn install_here(
         &.{ "--as-admin", "plugin", "enable", "--names", name };
 
     return publr_run(init, publr, folder, next, null);
+}
+
+/// Whether the plugin `plugin get` answered is this very module, there and running (or
+/// disabled): nothing to do. One without its module, or that did not load, is added again.
+fn up_to_date(arena: std.mem.Allocator, answer: []const u8, hash: []const u8) !bool {
+    std.debug.assert(hash.len > 0);
+
+    const Installed = struct {
+        hash: []const u8 = "",
+        problem: []const u8 = "",
+        module_missing: bool = false,
+    };
+    const installed = try std.json.parseFromSliceLeaky(Installed, arena, answer, .{
+        .ignore_unknown_fields = true,
+    });
+
+    return std.mem.eql(u8, installed.hash, hash) and installed.problem.len == 0 and
+        !installed.module_missing;
+}
+
+/// Whether adding the module put a missing one back (`plugin add`, or `plugin upload`'s last
+/// piece): the plugin is as it was, enabled or not, with nothing to apply.
+fn restored(arena: std.mem.Allocator, answer: []const u8) !bool {
+    const Added = struct {
+        restored: bool = false,
+    };
+    const Answer = struct {
+        restored: bool = false,
+        added: ?Added = null,
+    };
+    const said = try std.json.parseFromSliceLeaky(Answer, arena, answer, .{
+        .ignore_unknown_fields = true,
+    });
+
+    return said.restored or (said.added != null and said.added.?.restored);
 }
 
 /// The module sent to the site elsewhere as `plugin upload` pieces, then enabled when new or
@@ -607,6 +648,11 @@ fn install_there(
         }
     }
 
+    if (try restored(arena, answer.written())) {
+        std.debug.print("{s}'s module was missing and is back\n", .{name});
+        return 0;
+    }
+
     const update = std.mem.indexOf(u8, answer.written(), "\"update\": true") != null;
     const next: []const []const u8 = if (update)
         &.{ "plugin", "update", "--name", name }
@@ -646,6 +692,20 @@ test "plugin build and plugin sdk answer their own help" {
     try std.testing.expect(!asks_help(&.{ "--name", "greeter" }));
     // With --files the help is the operation's, Publr's.
     try std.testing.expect(!handles(&.{ "plugin", "build", "--files", "[]", "--help" }));
+}
+
+test "a module that is missing, or did not load, is never up to date" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+
+    try std.testing.expect(try up_to_date(arena, "{\"name\":\"leads\",\"hash\":\"aa\"}", "aa"));
+    try std.testing.expect(!try up_to_date(arena, "{\"hash\":\"bb\"}", "aa"));
+    try std.testing.expect(!try up_to_date(arena, "{\"hash\":\"aa\",\"problem\":\"gone\"}", "aa"));
+    try std.testing.expect(!try up_to_date(arena, "{\"hash\":\"aa\",\"module_missing\":true}", "aa"));
+    try std.testing.expect(try restored(arena, "{\"name\":\"leads\",\"restored\":true}"));
+    try std.testing.expect(try restored(arena, "{\"file\":\"a\",\"added\":{\"restored\":true}}"));
+    try std.testing.expect(!try restored(arena, "{\"file\":\"a\",\"added\":null}"));
 }
 
 test "plugin build's words" {

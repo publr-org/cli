@@ -98,6 +98,14 @@ pub fn run(
         return 0;
     }
 
+    // Said before anything is sent: the branch goes live as it is once a person merges it.
+    _ = try core.modules.warn(config, linked.publr, linked.folder, "push");
+
+    const size = try transfer.size_of(config.io, config.arena, linked.sync) orelse return 1;
+    const release = try transfer.release_of(config.io, config.arena, linked.site) orelse return 1;
+    const along = try core.tests_along.go_along(config, linked.folder, "push", release, size.items);
+    const tests = !try core.tests_along.must_say(config, linked.publr, linked.folder, along);
+
     const arena = config.arena;
     const cwd = std.Io.Dir.cwd();
     const dir = try std.fs.path.join(arena, &.{ linked.folder, push_dir });
@@ -109,8 +117,13 @@ pub fn run(
     };
 
     const base = try std.fs.path.join(arena, &.{ linked.folder, site_data.base_dir });
-    const packed_site = try pack_part(config, linked.publr, linked.folder, dir, "site", true);
-    const packed_base = try pack_part(config, linked.publr, base, dir, "base", false);
+    const packed_site = try pack_part(config, linked.publr, linked.folder, dir, "site", .{
+        .leave_placeholders = true,
+        .tests = tests,
+    });
+    const packed_base = try pack_part(config, linked.publr, base, dir, "base", .{
+        .tests = tests,
+    });
 
     if (try send_part(config, out, linked, linked.link.branch, "base", packed_base) == null) {
         return 1;
@@ -200,8 +213,22 @@ fn send_prepared(
         return pulling.own_work;
     }
 
+    _ = try core.tests_along.go_along(
+        config,
+        linked.folder,
+        "push",
+        try transfer.release_of(config.io, config.arena, linked.site) orelse return 1,
+        size.items,
+    );
+
     return prepared.send(config, out, linked, to);
 }
+
+const Part = struct {
+    leave_placeholders: bool = false,
+    /// False: the project's tests stay here, for a site that does not take them.
+    tests: bool = true,
+};
 
 /// The site in `folder` exported as a clone and archived as `<dir>/<part>.site.tar.gz`. For
 /// the folder itself, a placeholder still there goes up as it came down: left out, so the
@@ -212,16 +239,17 @@ fn pack_part(
     folder: []const u8,
     dir: []const u8,
     part: []const u8,
-    leave_placeholders: bool,
+    going: Part,
 ) ![]const u8 {
     const arena = config.arena;
     const exported = try std.fs.path.join(arena, &.{ dir, part });
     const file = try std.fmt.allocPrint(arena, "{s}{s}", .{ exported, archive.extension });
     var options: site_data.ExportOptions = .{
         .clone = true,
+        .tests = going.tests,
     };
 
-    if (leave_placeholders) {
+    if (going.leave_placeholders) {
         const kept = try site_data.placeholders_kept(config, folder);
 
         if (kept.len > 0) {

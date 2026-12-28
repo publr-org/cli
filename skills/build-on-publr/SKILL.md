@@ -115,6 +115,11 @@ Walk this ladder for every requirement. Stop at the first rung that works.
    **taxonomy** (`publr taxonomy create`; in a plugin `publr.taxonomy.define`), never a
    text field. Read the `hints` a command answers: each names an API that fits a field
    better.
+   **A page's words and pictures are content too,** also when you move, copy or rebuild a
+   site or make one from a design: the markup goes in templates and components, each text
+   and picture in a field the owner edits (a group for a section, a repeater for cards or
+   steps, `media`, `reference`; `richtext` only for a body whose shape the writer decides).
+   Never paste a page's HTML into a record: `set:html` is the last resort.
 3. **It is a page.** A template in an app, a dynamic island for what is per visitor. A new
    frontend is a new app in the same project.
 4. **It is behaviour.** An operation in a plugin (`publr.operation.define`, its words in

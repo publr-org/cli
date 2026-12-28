@@ -26,6 +26,8 @@ pub const Size = struct {
     plugins_bytes: u64 = 0,
     /// The newest activity entry: a clone that took an older one is behind.
     latest_change: i64 = 0,
+    /// What of a project's folder the site's Publr takes; empty for one from before it said.
+    items: []const []const u8 = &.{},
 };
 
 /// A media file a folder holds already, by its storage key and its hash.

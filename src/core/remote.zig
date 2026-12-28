@@ -82,7 +82,7 @@ pub fn copy_named(copies: []const Copy, name: []const u8) ?Copy {
 
 /// Where `site`'s copy `name` answers, started if it was stopped; null, having said why, when
 /// it cannot be reached.
-fn copy_address(init: std.process.Init, site: credentials.Site, name: []const u8) !?[]const u8 {
+pub fn copy_address(init: std.process.Init, site: credentials.Site, name: []const u8) !?[]const u8 {
     std.debug.assert(name.len > 0);
 
     const arena = init.arena.allocator();
@@ -173,13 +173,14 @@ pub const Post = struct {
     token: ?[]const u8 = null,
     /// The site's proxy's ID token, when it is behind one (`gate.zig`).
     proxy: ?[]const u8 = null,
+    content_type: []const u8 = "application/json",
 };
 pub const Reply = struct {
     status: std.http.Status,
     body: []const u8,
 };
 
-/// A JSON body posted to `url`, with a device's token when there is one and the proxy's when
+/// A body (JSON unless `content_type` says) posted to `url`, with a device's token when there is one and the proxy's when
 /// the site is behind one. A redirect is answered as it is, never followed: one to a sign-in
 /// page means the request did not get through.
 pub fn post(io: std.Io, arena: std.mem.Allocator, request: Post) !Reply {
@@ -200,7 +201,7 @@ pub fn post(io: std.Io, arena: std.mem.Allocator, request: Post) !Reply {
         .redirect_behavior = .unhandled,
         .headers = .{
             .content_type = .{
-                .override = "application/json",
+                .override = request.content_type,
             },
             .accept_encoding = .omit,
         },

@@ -87,6 +87,11 @@ the site runs, and the module goes up in pieces.
 file, for a build to take with `--with`: the command asks the site's `plugin module` for
 every piece, decodes them and checks the size. Without `--out` it is Publr's, handed on.
 
+`publr media add --file <path>` adds a file on this computer to a site's library: the site
+never reads this disk. For a site elsewhere (`--site`) the bytes go to its `/media/upload`
+with this computer's token; for the site here they are put where its uploads arrive and its
+own `media upload` takes them in. With `--as-admin` it is Publr's, handed on.
+
 Releases: Actions → Release (`.github/workflows/release.yml`) publishes the four binaries,
 `install.sh` and `SHA256SUMS`, then rewrites the Homebrew formula
 (`packaging/homebrew/publr.rb`) in `publr-org/homebrew-tap`.

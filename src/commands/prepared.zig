@@ -72,7 +72,8 @@ pub fn send(config: *const Config, out: *std.Io.Writer, linked: pulling.Linked, 
     try out.print("Sent to {s}, ready for Publr {s} (it runs {s}); nothing there changed yet\n" ++
         "  Update   {s}{s}\n" ++
         "  Its owner starts it there: your templates and plugins are tried on a copy of the\n" ++
-        "  live site first, then switched together with Publr. Push again for your content.\n", .{
+        "  live site first, then switched together with Publr. Push again for your content\n" ++
+        "  and tests.\n", .{
         linked.link.site,
         to,
         answer.running,

@@ -76,10 +76,15 @@ pub fn write_cloud(config: *const Config, folder: []const u8, link: Cloud) !void
 /// The folder's clone link; made from its `cloud.json` when it has only that (`publr`, the
 /// folder's Publr, says how far its writes went by the deploy); null for neither.
 pub fn read_clone(config: *const Config, folder: []const u8, publr: []const u8) !?Clone {
+    return try kept(config, folder) orelse from_deploy(config, folder, publr);
+}
+
+/// The folder's clone link as written, never made; null for a folder with none.
+pub fn kept(config: *const Config, folder: []const u8) !?Clone {
     const path = try std.fs.path.join(config.arena, &.{ folder, clone_path });
     const limit: std.Io.Limit = .limited(link_bytes_max);
     const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, limit) catch |err| switch (err) {
-        error.FileNotFound => return from_deploy(config, folder, publr),
+        error.FileNotFound => return null,
         else => return err,
     };
 
@@ -112,18 +117,7 @@ pub fn address_of(config: *const Config, folder: []const u8) !?[]const u8 {
         return link.address;
     }
 
-    const path = try std.fs.path.join(config.arena, &.{ folder, clone_path });
-    const limit: std.Io.Limit = .limited(link_bytes_max);
-    const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, limit) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    const link = try std.json.parseFromSliceLeaky(Clone, config.arena, text, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    });
-
-    return link.site;
+    return if (try kept(config, folder)) |link| link.site else null;
 }
 
 /// Whether `folder` is linked to a site elsewhere: a clone or a deployed folder.

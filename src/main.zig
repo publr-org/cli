@@ -13,6 +13,7 @@ const skill_command = @import("commands/skill.zig");
 const upgrade_command = @import("commands/upgrade.zig");
 const plugin_build_command = @import("commands/plugin_build.zig");
 const plugin_module_command = @import("commands/plugin_module.zig");
+const media_add_command = @import("commands/media_add.zig");
 const pack_command = @import("commands/pack.zig");
 const clone_command = @import("commands/clone.zig");
 const pull_command = @import("commands/pull.zig");
@@ -69,8 +70,9 @@ const usage =
     \\                             that email the site's admin, with the link where they set
     \\                             their password (an hour, once): for a person with no
     \\                             Cloud sign-in and no `config admin`
-    \\  publr logs [<name>]        the end of the site's server log (--env <branch>: that
-    \\                             branch's, which says why its preview fails)
+    \\  publr logs [<name>]        the end of the site's server log (--env <branch>, or the
+    \\                             branch's name: that branch's, which says why its preview
+    \\                             fails)
     \\  publr screenshot [<name>] [<path>]
     \\                             a page as a PNG, its file's path printed, taken by Chrome,
     \\                             Chromium, Edge or Brave here (--env <branch>: as the branch
@@ -146,6 +148,8 @@ const usage =
     \\                             site here or at --site (--dir, --with <x.wasm>, --out <file>)
     \\  publr plugin module --name <n> --out <file>  an installed plugin's module, from the
     \\                             site here or at --site, every piece asked and written
+    \\  publr media add --file <path>  a file on this computer added to the library of the
+    \\                             site here or at --site (--filename, --folder, --type)
     \\  publr plugin sdk --out <folder>  the SDK plugins build against, as the site here (or at
     \\                             --site) runs it
     \\  publr zig <args>           the compiler it carries (wasm32 only)
@@ -376,7 +380,7 @@ fn run(init: std.process.Init) !u8 {
     var config = try Config.load(init.io, arena, init.environ_map);
 
     var words: []const []const u8 = args[1..];
-    const globals = try take_globals(arena, &words);
+    var globals = try take_globals(arena, &words);
 
     if (words.len == 0) {
         return error.Usage;
@@ -389,6 +393,8 @@ fn run(init: std.process.Init) !u8 {
 
         config.call_publr = try versions.resolve(&config, given);
     }
+
+    try find_branch(init, &config, &words, &globals);
 
     // `plugin build` is the command's; `plugin` itself, and every other word of it, Publr's.
     if (plugin_build_command.handles(words)) {
@@ -413,6 +419,11 @@ fn run(init: std.process.Init) !u8 {
         }
 
         return plugin_module_command.run(init, &config, address, globals.env, words);
+    }
+
+    // `media add` is the command's: the file is on this computer, so it is read here.
+    if (media_add_command.handles(words)) {
+        return add_media(init, &config, try elsewhere(init, &config, globals), globals.env, words);
     }
 
     const chosen = own(words) orelse {
@@ -562,7 +573,7 @@ fn take_globals(arena: std.mem.Allocator, words: *[]const []const u8) !Globals {
             globals.env = value;
         } else if (std.mem.eql(u8, flag, "--publr") and globals.publr == null) {
             globals.publr = value;
-        } else if (publr_valued(flag)) {
+        } else if (core.branch_words.publr_valued(flag)) {
             try kept.appendSlice(arena, &.{ flag, value });
         } else if (std.mem.eql(u8, flag, "--as-admin")) {
             try kept.append(arena, flag);
@@ -611,17 +622,112 @@ fn site_here(init: std.process.Init, config: *const Config) !?[]const u8 {
     return try core.server.site_url(config.arena, site);
 }
 
-/// The site's Publr's own leading flags that take a value (`--as <who>`).
-fn publr_valued(flag: []const u8) bool {
-    const valued = [_][]const u8{ "--as", "--api", "--device", "--session" };
+/// The branch a command is about, said in its words, put in `globals`: an `--env` after the
+/// command (unless the command has one of its own), and the branch `merge status` asks about.
+/// A branch this folder's site has not, of a folder linked to a site elsewhere, is that site's:
+/// the command goes there.
+fn find_branch(
+    init: std.process.Init,
+    config: *const Config,
+    words: *[]const []const u8,
+    globals: *Globals,
+) !void {
+    const branch_words = core.branch_words;
 
-    for (valued) |name| {
-        if (std.mem.eql(u8, name, flag)) {
-            return true;
+    if (globals.env == null and takes_env(words.*)) {
+        if (try branch_words.env_after(config.arena, words.*)) |given| {
+            if (!try has_own_env(init, config, globals.*, words.*)) {
+                words.* = given.words;
+                globals.env = given.env;
+            }
         }
     }
 
-    return false;
+    const address = try elsewhere(init, config, globals.*);
+    const here = try std.process.currentPathAlloc(init.io, config.arena);
+    const folder = if (address == null) try core.sites.around(init.io, config.arena, here) else null;
+    const link = if (folder) |at| try core.links.kept(config, at) else null;
+    const branch = if (link) |clone| clone.branch else null;
+
+    if (try branch_words.status_of(config.arena, words.*, globals.env, branch)) |status| {
+        words.* = status.words;
+
+        if (folder == null or !is_branch_folder(folder.?, status.env)) {
+            globals.env = status.env;
+        }
+    }
+
+    if (folder == null or globals.env == null or own(words.*) != null) {
+        return;
+    }
+
+    const site = try core.links.address_of(config, folder.?) orelse return;
+    const publr = try versions.binary_for(config, try core.sites.load(config, folder.?, folder.?));
+    const locate = [_][]const u8{ "--as-admin", "branch", "locate", "--name", globals.env.? };
+
+    if (core.project.run_quiet(config, publr, folder.?, &locate)) |_| {
+        return;
+    } else |err| if (err != error.PublrFailed) {
+        return err;
+    }
+
+    std.debug.print("publr: {s} is no branch here; asking {s}\n", .{ globals.env.?, site });
+    globals.site = site;
+}
+
+/// Whether the command may name a branch: every command of a site's, and the command's own
+/// that look at one.
+fn takes_env(words: []const []const u8) bool {
+    const chosen = own(words) orelse return true;
+
+    return chosen == .logs or chosen == .screenshot or chosen == .done;
+}
+
+/// Whether the command has an `--env` of its own (a plugin's operation with that field), by
+/// its `--help`. The commands this one runs itself have none.
+fn has_own_env(
+    init: std.process.Init,
+    config: *const Config,
+    globals: Globals,
+    words: []const []const u8,
+) !bool {
+    const command = core.branch_words.command_of(words);
+    const ours = own(words) != null or std.mem.eql(u8, command[0], "report") or
+        plugin_build_command.handles(words) or plugin_module_command.handles(words) or
+        media_add_command.handles(words);
+
+    if (ours or command.len < 2) {
+        return false;
+    }
+
+    const asked = [_][]const u8{ command[0], command[1], "--help" };
+
+    if (try elsewhere(init, config, globals)) |address| {
+        var help: std.Io.Writer.Allocating = .init(config.arena);
+
+        _ = try core.remote.forward(init, address, &asked, null, &help.writer);
+
+        return core.branch_words.own_env(help.written());
+    }
+
+    const here = try std.process.currentPathAlloc(init.io, config.arena);
+    const folder = try core.sites.around(init.io, config.arena, here) orelse return false;
+    const publr = try versions.binary_for(config, try core.sites.load(config, folder, folder));
+    const help = core.project.run_quiet(config, publr, folder, &asked) catch |err| switch (err) {
+        // No such command: it says so itself when it runs.
+        error.PublrFailed => return false,
+        else => return err,
+    };
+
+    return core.branch_words.own_env(help);
+}
+
+/// Whether `folder` is the branch `name`'s own (`.../branches/<name>`).
+fn is_branch_folder(folder: []const u8, name: []const u8) bool {
+    const parent = std.fs.path.dirname(folder) orelse return false;
+
+    return std.mem.eql(u8, std.fs.path.basename(folder), name) and
+        std.mem.eql(u8, std.fs.path.basename(parent), "branches");
 }
 
 /// `--env` with no site elsewhere, for `plugin module`, which reads a site elsewhere; a
@@ -654,6 +760,54 @@ fn elsewhere(init: std.process.Init, config: *const Config, globals: Globals) !?
     }
 
     return core.credentials.folder_site(init);
+}
+
+/// `media add --file <path>`: sent to the site at `address`, or left where the uploads of
+/// the site around this folder arrive and taken in by its own `media upload`, as the agent's
+/// device when an agent runs this.
+fn add_media(
+    init: std.process.Init,
+    config: *const Config,
+    address: ?[]const u8,
+    env: ?[]const u8,
+    words: []const []const u8,
+) !u8 {
+    const request = media_add_command.asked(words) orelse return 2;
+
+    if (address) |elsewhere_address| {
+        var out_buffer: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
+        const out = &stdout.interface;
+        defer out.flush() catch {};
+
+        return media_add_command.send(init, elsewhere_address, env, request, out);
+    }
+
+    const here = try std.process.currentPathAlloc(init.io, config.arena);
+    const folder = try core.sites.around(init.io, config.arena, here) orelse
+        return hand_on(init, config, env, words);
+    const publr = try versions.binary_for(config, try core.sites.load(config, folder, folder));
+    const kept_in = if (env) |name|
+        try core.agent.branch_folder(config, folder, publr, name)
+    else
+        folder;
+    const arrived = try media_add_command.arrive(init, config.arena, kept_in, request) orelse
+        return 1;
+    defer arrived.clear(init.io);
+
+    if (core.agent.tool_of(init.environ_map)) |tool| {
+        return as_agent(init, config, folder, tool, env, arrived.words);
+    }
+
+    var argv: std.ArrayList([]const u8) = .empty;
+
+    if (env) |name| {
+        try argv.appendSlice(config.arena, &.{ "--env", name });
+    }
+
+    try argv.appendSlice(config.arena, arrived.words);
+
+    return plugin_build_command.publr_run(init, publr, folder, argv.items, null);
 }
 
 fn seed_with_output(
@@ -1960,11 +2114,12 @@ fn logs(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, en
         return error.Usage;
     }
 
-    const site = try one(config, if (rest.len == 1) rest[0] else null);
-    const path = if (env) |branch| try branch_log_path(config.arena, site, branch) else try server.log_path(config.arena, site);
+    const asked = try logs_of(config, if (rest.len == 1) rest[0] else null, env);
+    const site = asked.site;
+    const path = if (asked.branch) |branch| try branch_log_path(config.arena, site, branch) else try server.log_path(config.arena, site);
     const text = std.Io.Dir.cwd().readFileAlloc(config.io, path, config.arena, .limited(1 << 24)) catch |err| {
         if (err == error.FileNotFound) {
-            if (env) |branch| {
+            if (asked.branch) |branch| {
                 return out.print("{s} has no branch {s}, or it has no log yet (`publr --as-admin branch list` names them)\n", .{ site.name, branch });
             }
 
@@ -1983,6 +2138,44 @@ fn logs(config: *const Config, out: *std.Io.Writer, rest: []const []const u8, en
     }
 
     try out.writeAll(text[start_at..]);
+}
+
+const Logged = struct {
+    site: Site,
+    branch: ?[]const u8 = null,
+};
+
+/// Whose log `logs` shows: the site named, or, when no site has the name, the branch of the
+/// site around this folder that has it.
+fn logs_of(config: *const Config, name: ?[]const u8, env: ?[]const u8) !Logged {
+    const site = one(config, name) catch |err| {
+        if (err != error.NoSuchSite or name == null or env != null) {
+            return err;
+        }
+
+        const here = one(config, null) catch return err;
+        const path = branch_log_path(config.arena, here, name.?) catch return err;
+        const data = std.fs.path.dirname(path).?;
+
+        std.Io.Dir.cwd().access(config.io, data, .{}) catch {
+            std.debug.print("publr: no site is named {s}, and {s} has no such branch " ++
+                "(`publr ls` lists the sites, `publr branch list` the branches)\n", .{
+                name.?,
+                here.name,
+            });
+            return error.Refused;
+        };
+
+        return .{
+            .site = here,
+            .branch = name,
+        };
+    };
+
+    return .{
+        .site = site,
+        .branch = env,
+    };
 }
 
 /// A page of a site here as a PNG (`commands/screenshot.zig`): the site named first, if one
@@ -2577,6 +2770,7 @@ test {
     std.testing.refAllDecls(done_command);
     std.testing.refAllDecls(plugin_build_command);
     std.testing.refAllDecls(plugin_module_command);
+    std.testing.refAllDecls(media_add_command);
     std.testing.refAllDecls(pack_command);
     std.testing.refAllDecls(clone_command);
     std.testing.refAllDecls(pull_command);

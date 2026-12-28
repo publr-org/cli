@@ -3,8 +3,8 @@
 //! files the folder does not hold the same. It never loses the folder's own work: with
 //! changes not pushed, the site as it is now is put beside it (`.publr/pulled/`) and the
 //! folder's own Publr merges it in three ways against the folder's base (`merge pull`), what
-//! both changed waiting on the folder's own admin to be settled; work pushed and still
-//! waiting for review is left as it is.
+//! both changed waiting on the folder's own admin to be settled. Work pushed and still
+//! waiting for review is the folder's own too: it stays, and so does its branch on the site.
 //! `--check` only says where the folder is, as JSON, for Publr Desktop; it also moves the
 //! folder's release pin when the site runs another release.
 
@@ -188,8 +188,12 @@ pub fn run(
         return own_work;
     }
 
-    if (where.unsent and where.behind) {
-        return merge_down(config, &linked, out);
+    if (where.behind and (where.unsent or where.waiting)) {
+        const ended = try merge_down(config, &linked, out);
+
+        _ = try core.modules.warn(config, linked.publr, linked.folder, "pull");
+
+        return ended;
     }
 
     if (where.waiting) {
@@ -219,18 +223,21 @@ pub fn run(
     // Its media origin, given back, is the folder's own as at its clone: in its base too.
     if (kept) |origin| {
         try site_data.give_media_origin(config, linked.publr, linked.folder, origin);
-        linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder);
+        linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder, true);
     }
 
     try forget_sent(config, linked.folder);
     try links.write_clone(config, linked.folder, linked.link);
     try out.print("Pulled {s}: {d} KiB came down\n", .{ linked.link.site, brought.bytes / 1024 });
+    try out.flush();
+    _ = try core.modules.warn(config, linked.publr, linked.folder, "pull");
 
     return 0;
 }
 
-/// A deployed folder has no base until it first pulls or pushes: the folder as it is now
-/// is one, the state it last matched the site in. Never the site's own state: what the site
+/// A folder has its base from its deploy or its clone. One deployed before the command made
+/// it has none until it first pulls or pushes: the folder as it is now is one, the nearest
+/// known to the state it last matched the site in. Never the site's own state: what the site
 /// has and the folder never had (Cloud's own types, plugins added there) would read as the
 /// folder's removals, and a merge would remove them from the site. With nothing pulled yet,
 /// the site's state comes down next, as any pull: the folder holds nothing of its own.
@@ -242,7 +249,7 @@ pub fn ensure_base(config: *const Config, linked: *Linked) !void {
         return;
     } else |_| {}
 
-    linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder);
+    linked.link.since = try site_data.base_from_folder(config, linked.publr, linked.folder, false);
     linked.link.pulled = 0;
     linked.link.pushed = "";
     try forget_sent(config, linked.folder);
@@ -719,6 +726,14 @@ fn apply(config: *const Config, publr: []const u8, folder: []const u8, exported:
     for (replaced) |item| {
         try move(io, arena, folder, item, previous, item);
         try move(io, arena, incoming, item, folder, item);
+    }
+
+    // A site whose Publr sends no tests says nothing about them: the folder's stay.
+    for ((try site_data.state(config, publr, folder, null)).items) |item| {
+        if (std.mem.eql(u8, item, "tests")) {
+            try move(io, arena, folder, item, previous, item);
+            try move(io, arena, incoming, item, folder, item);
+        }
     }
 
     try add_media(io, arena, incoming, folder);

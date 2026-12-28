@@ -25,6 +25,8 @@ pub const ExportOptions = struct {
     /// Without what a clone leaves: logs, secrets, internal records.
     clone: bool = false,
     media: bool = true,
+    /// False: without the project's tests (`tests_along.must_say`).
+    tests: bool = true,
     /// A file of media storage keys, one a line, whose files stay behind.
     placeholders: []const u8 = "",
 };
@@ -49,6 +51,10 @@ pub fn export_to(
 
     if (!options.media) {
         try words.append(config.arena, "--no-media");
+    }
+
+    if (!options.tests) {
+        try words.append(config.arena, "--no-tests");
     }
 
     if (options.placeholders.len > 0) {
@@ -99,6 +105,8 @@ pub const State = struct {
     release: []const u8 = "",
     latest_change: i64 = 0,
     latest_write: i64 = 0,
+    /// What of the folder the Publr takes along; empty for one from before it said.
+    items: []const []const u8 = &.{},
     media: []const Media = &.{},
 };
 
@@ -354,9 +362,17 @@ fn safe_key(key: []const u8) bool {
 
 /// The folder as it is now made its base, the state it matches the site in: for a folder that
 /// holds no work of its own. Answers the folder's newest write, where its own work starts.
-pub fn base_from_folder(config: *const Config, publr: []const u8, folder: []const u8) !i64 {
+/// Without `tests`, the site is not known to have the folder's: they are the folder's own work.
+pub fn base_from_folder(
+    config: *const Config,
+    publr: []const u8,
+    folder: []const u8,
+    tests: bool,
+) !i64 {
     std.debug.assert(folder.len > 0);
 
+    // Asked first: a write made while it is exported counts as work, never as in the base.
+    const written = (try state(config, publr, folder, null)).latest_write;
     const base = try std.fs.path.join(config.arena, &.{ folder, base_dir });
     const exported = try scratch_beside(config, folder, "base");
     defer std.Io.Dir.cwd().deleteTree(config.io, exported) catch |err| {
@@ -373,7 +389,13 @@ pub fn base_from_folder(config: *const Config, publr: []const u8, folder: []cons
     });
     try keep_only_database(config.io, config.arena, base);
 
-    return (try state(config, publr, folder, null)).latest_write;
+    if (!tests) {
+        const known = try std.fs.path.join(config.arena, &.{ base, "tests" });
+
+        try std.Io.Dir.cwd().deleteTree(config.io, known);
+    }
+
+    return written;
 }
 
 /// Everything in a base's data folder but its database: media stays once, in the site.

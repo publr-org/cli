@@ -1,6 +1,6 @@
 //! Whether a clone's folder holds work of its own: a write to the site made here since it
-//! came down (its Publr says its newest, `site state`), or a file of its apps, plugins or
-//! `publr.zon` that differs from `.publr/base/`'s. The mark names that work, so a push can say
+//! came down (its Publr says its newest, `site state`), or a file of its apps, plugins, tests
+//! or `publr.zon` that differs from `.publr/base/`'s. The mark names that work, so a push can say
 //! what it sent and the folder can tell later whether anything was made since. The release
 //! pin in `publr.zon` is this computer's, never work: it is left out of the digest.
 
@@ -10,7 +10,10 @@ const site_data = @import("site_data.zig");
 
 const Config = config_module.Config;
 
-const project_items = [_][]const u8{ "publr.zon", "apps", "plugins" };
+/// What a site's Publr takes along when it does not say (`site_data.State.items`): one from
+/// before the project's tests travelled.
+const items_before = [_][]const u8{ "publr.zon", "apps", "plugins" };
+const tests_item = "tests";
 const walk_entries_max: u32 = 1 << 20;
 const Digest = [std.crypto.hash.sha2.Sha256.digest_length]u8;
 
@@ -21,9 +24,11 @@ pub fn mark(config: *const Config, publr: []const u8, folder: []const u8, since:
     std.debug.assert(since >= 0);
 
     const base = try std.fs.path.join(config.arena, &.{ folder, site_data.base_dir });
-    const written = (try site_data.state(config, publr, folder, null)).latest_write;
-    const own = try digest_of(config.io, config.arena, folder);
-    const came = try digest_of(config.io, config.arena, base);
+    const state = try site_data.state(config, publr, folder, null);
+    const written = state.latest_write;
+    const items: []const []const u8 = if (state.items.len > 0) state.items else &items_before;
+    const own = try digest_of(config.io, config.arena, folder, items);
+    const came = try digest_of(config.io, config.arena, base, items);
 
     if (written <= since and std.mem.eql(u8, &own, &came)) {
         return "";
@@ -43,14 +48,20 @@ const Entry = struct {
     }
 };
 
-/// One digest of the folder's apps, plugin sources and `publr.zon`, by name and content, in
-/// name order; dot files and build output are not the site's, as an export leaves them.
-fn digest_of(io: std.Io, arena: std.mem.Allocator, root: []const u8) !Digest {
+/// One digest of the folder's `items` (apps, plugin sources, tests, `publr.zon`), by name and
+/// content, in name order; dot files, build output and the tests' installed packages are not
+/// the site's, as an export leaves them.
+fn digest_of(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    root: []const u8,
+    items: []const []const u8,
+) !Digest {
     std.debug.assert(root.len > 0);
 
     var entries: std.ArrayList(Entry) = .empty;
 
-    for (project_items) |item| {
+    for (items) |item| {
         const path = try std.fs.path.join(arena, &.{ root, item });
         const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| switch (err) {
             error.FileNotFound => continue,
@@ -102,7 +113,10 @@ fn add_tree(
             return error.TooManyFiles;
         }
 
-        if (entry.basename[0] == '.' or std.mem.eql(u8, entry.basename, "zig-out")) {
+        const installed = std.mem.eql(u8, prefix, tests_item) and
+            std.mem.eql(u8, entry.basename, "node_modules");
+
+        if (installed or entry.basename[0] == '.' or std.mem.eql(u8, entry.basename, "zig-out")) {
             if (entry.kind == .directory) {
                 walker.leave(io);
             }
@@ -201,4 +215,40 @@ test "a release pin is never work" {
 
     try std.testing.expectEqualStrings(one.head, other.head);
     try std.testing.expectEqualStrings(one.tail, other.tail);
+}
+
+test "a test written here is work, the packages installed beside it are not" {
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var scratch = std.testing.tmpDir(.{});
+    defer scratch.cleanup();
+    const root = try scratch.dir.realPathFileAlloc(io, ".", arena);
+    const items = items_before ++ [_][]const u8{tests_item};
+
+    try scratch.dir.createDirPath(io, "tests/node_modules/playwright");
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "publr.zon",
+        .data = ".{}",
+    });
+
+    const none = try digest_of(io, arena, root, &items);
+
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "tests/node_modules/playwright/index.js",
+        .data = "installed",
+    });
+    try std.testing.expectEqualSlices(u8, &none, &try digest_of(io, arena, root, &items));
+
+    try scratch.dir.writeFile(io, .{
+        .sub_path = "tests/buy.spec.ts",
+        .data = "test",
+    });
+
+    const written = try digest_of(io, arena, root, &items);
+
+    try std.testing.expect(!std.mem.eql(u8, &none, &written));
+    // A Publr that never sends them: they are not its work to wait on.
+    try std.testing.expectEqualSlices(u8, &none, &try digest_of(io, arena, root, &items_before));
 }

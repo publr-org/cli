@@ -41,6 +41,8 @@ var refused_because: []const u8 = "";
 const Options = struct {
     /// Behind the Publr Cloud runs: moved to it first, a step of its own (not a word).
     update_first: bool = false,
+    /// The release Cloud runs, which a new project starts on.
+    cloud: []const u8 = "",
     space: []const u8 = "",
     slug: []const u8 = "",
     name: []const u8 = "",
@@ -166,6 +168,7 @@ pub fn run(
     };
     // A site behind Cloud's release goes up on it: moved first, as the first step.
     options.update_first = version.state == .update_available;
+    options.cloud = version.cloud;
 
     const publr = try versions.binary_for(config, site);
 
@@ -272,6 +275,9 @@ fn go(
     const config = client.config;
     const arena = config.arena;
 
+    // Said before the project is made: it goes live as the folder is.
+    _ = try core.modules.warn(config, publr, folder, "deploy");
+
     // The project first, at the address asked for: taken now, its page up from here on. One
     // left arriving by a deploy that did not finish takes the site instead; its page's token
     // went with that deploy, so this one is told here only.
@@ -331,6 +337,19 @@ fn go(
     }
 
     move.step("packing");
+
+    // What goes up is where the folder and the site agree: the base of its next push and pull.
+    // Made first, so a change made while it goes up counts as the folder's own.
+    // The exporter is Cloud's release by now, as the new project is: it takes what this says.
+    const along = try core.tests_along.go_along(
+        config,
+        folder,
+        "deploy",
+        options.cloud,
+        (try site_data.state(config, exporter, folder, null)).items,
+    );
+    const since = try site_data.base_from_folder(config, exporter, folder, along);
+
     try site_data.export_to(config, exporter, folder, exported, .{});
     _ = try archive.write(config.io, arena, exported, file, .{});
 
@@ -360,6 +379,11 @@ fn go(
         .address = deployed.address,
         .admin = deployed.admin,
         .deployed_at_ms = core.server.now_ms(config.io),
+    });
+    try links.write_clone(config, folder, .{
+        .site = std.mem.trimEnd(u8, deployed.address, "/"),
+        .branch = try links.new_branch(config.io, arena),
+        .since = since,
     });
     move.step("starting");
     try sign_in_folder(init, client, out, deployed);
