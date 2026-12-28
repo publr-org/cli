@@ -35,8 +35,9 @@ pub const Version = struct {
 };
 
 pub const development = "development build";
-/// How long Cloud's release, once asked, is taken as known.
-const cloud_release_keep_ms: i64 = 60 * 60 * 1000;
+/// How long Cloud's release, once asked, is taken as known: one listing of many sites asks
+/// once, and a new release is seen as soon as Cloud runs it.
+const cloud_release_keep_ms: i64 = 10 * 1000;
 const cache_name = "cloud-release";
 const check_name = "compat.json";
 const check_bytes_max: u32 = 64 * 1024;
@@ -203,7 +204,7 @@ pub fn kept_release(config: *const Config) ![]const u8 {
     return found.version;
 }
 
-/// The release Cloud runs, as its health check says (no sign-in needed), kept for an hour;
+/// The release Cloud runs, as its health check says (no sign-in needed), kept for seconds;
 /// the last one asked when Cloud cannot be reached; the newest release when never asked.
 pub fn cloud_release(config: *const Config) ![]const u8 {
     const path = try config.path(&.{cache_name});
@@ -218,6 +219,10 @@ pub fn cloud_release(config: *const Config) ![]const u8 {
 
     const asked = ask_cloud(config) catch |err| {
         if (kept) |found| {
+            // Kept as asked now, so the next site of the same listing does not try again.
+            const failed_at = std.Io.Timestamp.now(config.io, .real).toMilliseconds();
+            write_kept(config, path, found.version, failed_at) catch {};
+
             return found.version;
         }
 
