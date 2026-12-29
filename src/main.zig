@@ -33,7 +33,7 @@ const server = core.server;
 const versions = core.versions;
 const compat = core.compat;
 
-pub const version = "0.5.1";
+pub const version = "0.6.0";
 
 const usage =
     \\publr: Publr sites on this computer and on Cloud
