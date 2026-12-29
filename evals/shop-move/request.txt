@@ -1,0 +1,1 @@
+Przenieś mój stary sklep do Publr. Eksport ze starego sklepu jest w ~/stary-sklep: produkty.csv (z wariantami), kategorie.csv i strony.csv; zdjęcia są pod adresami podanymi w produkty.csv. Chcę mieć wszystkie produkty, kategorie, zdjęcia i strony, i zobaczyć, jak wygląda strona produktu.

@@ -158,6 +158,8 @@ const usage =
     \\
     \\Inside a site's folder every other command goes to the Publr it runs:
     \\`publr content list`, `publr serve`, `publr agents`.
+    \\`publr --env <branch> <command>` runs it in one of the site's branches (`--branch <branch>`
+    \\is the same).
     \\To a site elsewhere: `publr --site <address> [--env <copy>] <command>`, or PUBLR_SITE,
     \\or from a folder whose .publr/site names it.
     \\`publr --publr <path>|<release> <command>`: every site runs that Publr for this call.
@@ -549,11 +551,17 @@ pub fn own(words: []const []const u8) ?Command {
 const Globals = struct {
     /// `--site <address>`: the Publr elsewhere a command goes to.
     site: ?[]const u8 = null,
-    /// `--env <name>`: one of the site's copies, a branch, on a site elsewhere or here.
+    /// `--env <name>` (or `--branch <name>`, the same): one of the site's copies, a branch, on
+    /// a site elsewhere or here.
     env: ?[]const u8 = null,
     /// `--publr <release|path>`: the Publr every site runs for this call.
     publr: ?[]const u8 = null,
 };
+
+/// `--env`, or `--branch`: the same flag, naming one of the site's copies.
+fn env_flag(flag: []const u8) bool {
+    return std.mem.eql(u8, flag, "--env") or std.mem.eql(u8, flag, "--branch");
+}
 
 /// The leading `--site <address>`, `--env <name>` and `--publr <release|path>`, in any order,
 /// taken off the words, also from among the site's Publr's own leading flags (`--as-admin
@@ -569,7 +577,7 @@ fn take_globals(arena: std.mem.Allocator, words: *[]const []const u8) !Globals {
 
         if (std.mem.eql(u8, flag, "--site") and globals.site == null) {
             globals.site = value;
-        } else if (std.mem.eql(u8, flag, "--env") and globals.env == null) {
+        } else if (env_flag(flag) and globals.env == null) {
             globals.env = value;
         } else if (std.mem.eql(u8, flag, "--publr") and globals.publr == null) {
             globals.publr = value;
@@ -1841,6 +1849,23 @@ test "--env and --site are taken from among the site's Publr's leading flags" {
 
     try std.testing.expectEqualStrings("b", only.env.?);
     try std.testing.expectEqualStrings("merge", plain[0]);
+}
+
+test "a leading --branch is --env; behind the command it is the command's own" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var words: []const []const u8 = &.{ "--as-admin", "--branch", "b", "seed", "--type", "t" };
+    const globals = try take_globals(arena_state.allocator(), &words);
+
+    try std.testing.expectEqualStrings("b", globals.env.?);
+    try std.testing.expectEqualStrings("--as-admin", words[0]);
+    try std.testing.expectEqualStrings("seed", words[1]);
+
+    var behind: []const []const u8 = &.{ "merge", "request", "--branch", "b" };
+    const none = try take_globals(arena_state.allocator(), &behind);
+
+    try std.testing.expect(none.env == null);
+    try std.testing.expectEqual(@as(usize, 4), behind.len);
 }
 
 test "a whole address opens at its path" {

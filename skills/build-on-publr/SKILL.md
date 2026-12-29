@@ -80,6 +80,18 @@ templates read at runtime, never compiled). It is never a modified core.
    it with what was asked and the plugins that may fit), and the journeys people make on the
    site from start to end, in plain words: each becomes a test. Agree both with the person
    you work for.
+5. **Work outside, hand Publr the result.** Do the work you can outside Publr with your own
+   tools: download files, scrape, convert, clean and shape the data, in a folder of your
+   own. Hand Publr the finished result through the `publr` command: `publr seed --file` for
+   records, the media folder and `media sync` for files. Publr stores, checks and serves; it
+   is not your downloader or your script runner. Records: shape them into one file (a JSON
+   array of documents, or one a line, each as `record create` takes it), then
+   `publr --env <name> seed --type <type> --file <path> --publish`: it sends them in batches,
+   each all or nothing, and stops at a refused one, naming it. Never pass many documents on
+   the command line yourself: a long command passes the system's limit.
+6. **Show the person something first.** On a large import (a shop moved in, a catalogue):
+   import a handful, build the product page and the listing on the branch, give the person
+   the preview, then load the rest.
 
 ## Decide where each need goes
 

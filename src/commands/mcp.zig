@@ -920,7 +920,10 @@ fn built_here(arena: std.mem.Allocator, params: Value) !?Built {
         .words = words.items,
     };
 
-    if (asked.words.len >= 2 and eql(asked.words[0], "--env")) {
+    const env = asked.words.len >= 2 and
+        (eql(asked.words[0], "--env") or eql(asked.words[0], "--branch"));
+
+    if (env) {
         asked.env = asked.words[1];
         asked.words = asked.words[2..];
     }
